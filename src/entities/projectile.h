@@ -7,15 +7,17 @@
 #include <raylib.h>
 #include <stdbool.h>
 
-#define MAX_PROJECTILES 64
-#define MAX_VFX_BURSTS  48
+#define MAX_PROJECTILES 80
+#define MAX_VFX_BURSTS  64
 #define MAX_POP_TEXTS   24
 
 typedef enum ProjectileKind {
     PROJ_PLAYER_PELLET = 0,
     PROJ_PLAYER_CHARGE1,
     PROJ_PLAYER_CHARGE2,
-    PROJ_ENEMY_ORB
+    PROJ_ENEMY_ORB,
+    PROJ_ENEMY_SHOCKWAVE,
+    PROJ_ENEMY_LASER
 } ProjectileKind;
 
 typedef enum VfxKind {
@@ -29,7 +31,7 @@ typedef enum VfxKind {
 typedef struct Projectile {
     bool active;
     ProjectileKind kind;
-    int owner_slot; /* 0/1 for players, -1 for enemies */
+    int owner_slot; /* 0/1 for players, -1 for enemies/bosses */
     float x;
     float y;
     float vx;

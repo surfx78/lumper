@@ -20,23 +20,26 @@ static void level_build_fallback(Level *lvl, int level_id) {
     memset(lvl, 0, sizeof(*lvl));
     lvl->id = level_id;
     lvl->biome = level_id;
-    lvl->width = 60;
-    lvl->height = 17;
+    lvl->width = 96;
+    lvl->height = 20;
     lvl->tile_size = LUMPER_TILE_SIZE;
+    lvl->boss_door_x = 66;
     snprintf(lvl->name, sizeof(lvl->name), "FALLBACK SECTOR 0%d", level_id);
 
     for (int x = 0; x < lvl->width; ++x) {
-        lvl->tiles[15][x] = TILE_SOLID;
         lvl->tiles[16][x] = TILE_SOLID;
+        lvl->tiles[17][x] = TILE_SOLID;
+        lvl->tiles[18][x] = TILE_SOLID;
+        lvl->tiles[19][x] = TILE_SOLID;
     }
     for (int y = 0; y < lvl->height; ++y) {
         lvl->tiles[y][0] = TILE_SOLID;
         lvl->tiles[y][lvl->width - 1] = TILE_SOLID;
     }
-    lvl->tiles[13][lvl->width - 3] = TILE_GOAL;
-    lvl->tiles[14][lvl->width - 3] = TILE_GOAL;
-    lvl->spawn_p1 = (Vector2){ 48.0f, 180.0f };
-    lvl->spawn_p2 = (Vector2){ 72.0f, 180.0f };
+    lvl->tiles[14][lvl->width - 4] = TILE_GOAL;
+    lvl->tiles[15][lvl->width - 4] = TILE_GOAL;
+    lvl->spawn_p1 = (Vector2){ 48.0f, 200.0f };
+    lvl->spawn_p2 = (Vector2){ 72.0f, 200.0f };
 }
 
 bool level_load(Level *lvl, int level_id) {
@@ -65,6 +68,9 @@ bool level_load(Level *lvl, int level_id) {
     lvl->id = level_id;
     lvl->biome = level_id;
     lvl->tile_size = LUMPER_TILE_SIZE;
+    lvl->boss_door_x = 66;
+    lvl->boss_door_locked = false;
+    lvl->boss_defeated = false;
 
     const cJSON *j_name = cJSON_GetObjectItemCaseSensitive(root, "name");
     if (cJSON_IsString(j_name) && j_name->valuestring) {
@@ -78,9 +84,14 @@ bool level_load(Level *lvl, int level_id) {
         lvl->biome = j_biome->valueint;
     }
 
+    const cJSON *j_door = cJSON_GetObjectItemCaseSensitive(root, "boss_door_x");
+    if (cJSON_IsNumber(j_door)) {
+        lvl->boss_door_x = j_door->valueint;
+    }
+
     const cJSON *j_w = cJSON_GetObjectItemCaseSensitive(root, "width");
     const cJSON *j_h = cJSON_GetObjectItemCaseSensitive(root, "height");
-    lvl->width  = cJSON_IsNumber(j_w) ? j_w->valueint : 60;
+    lvl->width  = cJSON_IsNumber(j_w) ? j_w->valueint : 96;
     lvl->height = cJSON_IsNumber(j_h) ? j_h->valueint : 20;
 
     if (lvl->width > LUMPER_MAX_LEVEL_W)  lvl->width = LUMPER_MAX_LEVEL_W;
@@ -124,13 +135,17 @@ bool level_load(Level *lvl, int level_id) {
 
 TileType level_get_tile(const Level *lvl, int tx, int ty) {
     if (tx < 0 || tx >= lvl->width) {
-        return TILE_SOLID; /* Solid world side walls */
+        return TILE_SOLID;
     }
     if (ty < 0) {
-        return TILE_EMPTY; /* Open sky above */
+        return TILE_EMPTY;
     }
     if (ty >= lvl->height) {
-        return TILE_EMPTY; /* Bottomless pit detection handled by player bounds */
+        return TILE_EMPTY;
+    }
+    /* Locked Boss Shutter seals the entire column so players & bosses stay inside */
+    if (lvl->boss_door_locked && lvl->boss_door_x > 0 && tx == lvl->boss_door_x && ty < 16) {
+        return TILE_SOLID_ACCENT;
     }
     return (TileType)lvl->tiles[ty][tx];
 }
@@ -149,6 +164,10 @@ bool level_is_hazard(const Level *lvl, int tx, int ty) {
 }
 
 bool level_is_goal(const Level *lvl, int tx, int ty) {
+    /* Exit Teleport Portal only activates once the Stage Boss is defeated! */
+    if (lvl->boss_door_x > 0 && !lvl->boss_defeated) {
+        return false;
+    }
     return level_get_tile(lvl, tx, ty) == TILE_GOAL;
 }
 
@@ -209,7 +228,6 @@ void level_render(const Level *lvl, const Assets *assets, Vector2 cam_pos, float
     TextureAssetId sheet_id;
     get_biome_palette(lvl->biome, &sky_top, &sky_bot, &tile_tint, &accent_col, &sheet_id);
 
-    /* 1. Parallax Sky & Cyber Structures (Screen-space) */
     DrawRectangleGradientV(0, 0, LUMPER_VIRTUAL_WIDTH, LUMPER_VIRTUAL_HEIGHT, sky_top, sky_bot);
 
     int par_far = ((int)(cam_pos.x * 0.20f)) % 64;
@@ -224,7 +242,6 @@ void level_render(const Level *lvl, const Assets *assets, Vector2 cam_pos, float
         DrawLine(x, 0, x, LUMPER_VIRTUAL_HEIGHT, Fade(WHITE, 0.04f));
     }
 
-    /* 2. Visible Tile Range */
     int ts = lvl->tile_size;
     int x0 = (int)floorf(cam_pos.x / (float)ts) - 1;
     int x1 = (int)ceilf((cam_pos.x + (float)LUMPER_VIRTUAL_WIDTH) / (float)ts) + 1;
@@ -255,13 +272,8 @@ void level_render(const Level *lvl, const Assets *assets, Vector2 cam_pos, float
                 bool solid_right = level_is_solid(lvl, tx + 1, ty);
 
                 if (has_sheet) {
-                    /* Kenney Blocks 9x9 packed sheets (18x18 tiles): pick clean top/mid block */
-                    int sx = solid_up ? 18 : 18;
-                    int sy = solid_up ? 18 : 0;
-                    if (t == TILE_SOLID_ACCENT) {
-                        sx = 36;
-                        sy = 18;
-                    }
+                    int sx = (t == TILE_SOLID_ACCENT) ? 36 : 18;
+                    int sy = (t == TILE_SOLID_ACCENT) ? 18 : (solid_up ? 18 : 0);
                     Rectangle src = { (float)sx, (float)sy, 18.0f, 18.0f };
                     Rectangle dst = { (float)ix, (float)iy, (float)ts, (float)ts };
                     Color tint = (t == TILE_SOLID_ACCENT) ? accent_col : tile_tint;
@@ -272,24 +284,15 @@ void level_render(const Level *lvl, const Assets *assets, Vector2 cam_pos, float
                     DrawRectangleLines(ix, iy, ts, ts, (Color){ 54, 78, 108, 255 });
                 }
 
-                /* High-readability Mega Man X edge highlights (top floor + wall-jump rails) */
-                if (!solid_up) {
-                    DrawRectangle(ix, iy, ts, 2, accent_col);
-                }
-                if (!solid_left) {
-                    DrawLine(ix, iy, ix, iy + ts - 1, Fade(accent_col, 0.55f));
-                }
-                if (!solid_right) {
-                    DrawLine(ix + ts - 1, iy, ix + ts - 1, iy + ts - 1, Fade(accent_col, 0.55f));
-                }
+                if (!solid_up)    DrawRectangle(ix, iy, ts, 2, accent_col);
+                if (!solid_left)  DrawLine(ix, iy, ix, iy + ts - 1, Fade(accent_col, 0.55f));
+                if (!solid_right) DrawLine(ix + ts - 1, iy, ix + ts - 1, iy + ts - 1, Fade(accent_col, 0.55f));
             } else if (t == TILE_ONEWAY) {
-                /* Sci-fi drop-through catwalk */
                 DrawRectangle(ix, iy, ts, 5, (Color){ 36, 52, 74, 240 });
                 DrawRectangle(ix, iy, ts, 2, (Color){ 110, 235, 255, 255 });
                 DrawLine(ix + 2, iy + 5, ix + 5, iy + 8, Fade(accent_col, 0.5f));
                 DrawLine(ix + ts - 3, iy + 5, ix + ts - 6, iy + 8, Fade(accent_col, 0.5f));
             } else if (t == TILE_HAZARD) {
-                /* High-contrast crimson energy spikes */
                 float glow = 0.65f + 0.35f * sinf(time_sec * 8.0f + (float)tx);
                 Color spk = (Color){ 255, 64, 84, 255 };
                 Color tip = Fade(GOLD, glow);
@@ -303,11 +306,47 @@ void level_render(const Level *lvl, const Assets *assets, Vector2 cam_pos, float
                 }
                 DrawRectangle(ix, iy + ts - 2, ts, 2, (Color){ 140, 20, 38, 255 });
             } else if (t == TILE_GOAL) {
-                /* Glowing Stage Exit Teleport Gate */
+                bool open = (lvl->boss_door_x <= 0 || lvl->boss_defeated);
                 float pulse = 0.5f + 0.5f * sinf(time_sec * 5.0f);
-                DrawRectangle(ix + 2, iy, ts - 4, ts, Fade((Color){ 60, 255, 190, 255 }, 0.25f + 0.35f * pulse));
-                DrawRectangleLines(ix + 1, iy, ts - 2, ts, (Color){ 90, 255, 210, 255 });
-                DrawLine(ix + ts / 2, iy, ix + ts / 2, iy + ts, Fade(WHITE, 0.4f + 0.5f * pulse));
+                if (open) {
+                    DrawRectangle(ix + 2, iy, ts - 4, ts, Fade((Color){ 60, 255, 190, 255 }, 0.25f + 0.35f * pulse));
+                    DrawRectangleLines(ix + 1, iy, ts - 2, ts, (Color){ 90, 255, 210, 255 });
+                    DrawLine(ix + ts / 2, iy, ix + ts / 2, iy + ts, Fade(WHITE, 0.4f + 0.5f * pulse));
+                } else {
+                    /* Sealed exit portal until Boss is defeated */
+                    DrawRectangle(ix + 2, iy, ts - 4, ts, (Color){ 42, 18, 26, 175 });
+                    DrawRectangleLines(ix + 1, iy, ts - 2, ts, (Color){ 165, 50, 68, 210 });
+                }
+            }
+        }
+    }
+
+    /* Render Mega Man X Boss Shutter Door at lvl->boss_door_x */
+    if (lvl->boss_door_x > 0) {
+        int dx = (int)floorf((float)(lvl->boss_door_x * ts) - cam_pos.x);
+        if (dx >= -24 && dx <= LUMPER_VIRTUAL_WIDTH + 24) {
+            int top_y = (int)floorf((float)(3 * ts) - cam_pos.y);
+            int bot_y = (int)floorf((float)(16 * ts) - cam_pos.y);
+            int door_h = bot_y - top_y;
+            float pulse = 0.5f + 0.5f * sinf(time_sec * 8.0f);
+
+            if (lvl->boss_door_locked) {
+                /* Sealed Crimson Blast Shutter */
+                DrawRectangle(dx, top_y, ts, door_h, (Color){ 44, 16, 26, 245 });
+                DrawRectangleLines(dx, top_y, ts, door_h, (Color){ 255, 72, 95, 255 });
+                for (int sy = top_y + 8; sy < bot_y - 8; sy += 16) {
+                    DrawRectangle(dx + 3, sy, ts - 6, 6, Fade((Color){ 255, 75, 95, 255 }, 0.45f + 0.45f * pulse));
+                }
+                DrawLine(dx + ts - 1, top_y, dx + ts - 1, bot_y, GOLD);
+            } else {
+                /* Open Boss Gate Threshold */
+                Color gate_col = lvl->boss_defeated ? (Color){ 80, 255, 180, 255 } : (Color){ 255, 180, 60, 255 };
+                DrawRectangle(dx + 6, top_y, 4, door_h, Fade(gate_col, 0.14f + 0.10f * pulse));
+                DrawRectangle(dx, top_y, ts, 10, (Color){ 32, 42, 60, 255 });
+                DrawRectangleLines(dx, top_y, ts, 10, gate_col);
+                if (!lvl->boss_defeated) {
+                    assets_draw_text(assets, "BOSS", dx - 6, top_y - 11, 8, GOLD);
+                }
             }
         }
     }

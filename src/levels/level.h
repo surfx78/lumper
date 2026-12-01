@@ -29,6 +29,11 @@ typedef struct Level {
     Vector2 spawn_p1;
     Vector2 spawn_p2;
 
+    /* Boss Arena Door & Progression Lock */
+    int boss_door_x; /* tile column of boss shutter (-1 if none) */
+    bool boss_door_locked;
+    bool boss_defeated;
+
     uint8_t tiles[LUMPER_MAX_LEVEL_H][LUMPER_MAX_LEVEL_W];
 } Level;
 

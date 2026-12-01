@@ -22,6 +22,14 @@ typedef enum TextureAssetId {
     TEX_PROJ_RPG,
     TEX_ENEMY_WASP,
     TEX_ENEMY_SPIDER,
+    TEX_ENEMY_SCARAB,
+    TEX_ENEMY_HORNET,
+    TEX_ENEMY_CENTIPEDE,
+    TEX_ENEMY_ALIEN_IDLE,
+    TEX_ENEMY_ALIEN_RUN,
+    TEX_ENEMY_ALIEN_JUMP,
+    TEX_BOSS_DRILL_FRONT,
+    TEX_BOSS_DRILL_BACK,
     TEX_TILES_STONE,
     TEX_TILES_ROCK,
     TEX_TILES_MARBLE,
@@ -37,8 +45,8 @@ typedef struct Assets {
     bool tex_loaded[TEX_COUNT];
     int tex_bottom_pad[TEX_COUNT];
 
-    Font font_ui;    /* Kenney Mini Square (crisp small pixel UI) */
-    Font font_title; /* Kenney Future (bold sci-fi titles & banners) */
+    Font font_ui;
+    Font font_title;
     bool font_ui_loaded;
     bool font_title_loaded;
 } Assets;
@@ -49,7 +57,6 @@ bool assets_has_texture(const Assets *a, TextureAssetId id);
 Texture2D assets_get_texture(const Assets *a, TextureAssetId id);
 int assets_get_bottom_pad(const Assets *a, TextureAssetId id);
 
-/* Uses loaded Kenney fonts (mini_square / future) with automatic fallback */
 void assets_draw_text(const Assets *a, const char *text, int x, int y, int font_size, Color color);
 int assets_measure_text(const Assets *a, const char *text, int font_size);
 

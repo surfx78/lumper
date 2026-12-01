@@ -24,14 +24,21 @@ static void snap_camera_to_player(GameState *gs) {
 
 static void update_camera(GameState *gs, float dt) {
     const Player *p = &gs->players[0];
-    float lookahead = (float)p->facing * 36.0f;
-    float target_x = p->body.x + lookahead - (float)LUMPER_VIRTUAL_WIDTH * 0.45f;
-    float target_y = p->body.y - (float)LUMPER_VIRTUAL_HEIGHT * 0.54f;
-
     float max_x = level_pixel_width(&gs->level) - (float)LUMPER_VIRTUAL_WIDTH;
     float max_y = level_pixel_height(&gs->level) - (float)LUMPER_VIRTUAL_HEIGHT;
     if (max_x < 0.0f) max_x = 0.0f;
     if (max_y < 0.0f) max_y = 0.0f;
+
+    float target_x, target_y;
+    if (gs->level.boss_door_locked && gs->level.boss_door_x > 0) {
+        /* Smoothly lock camera cleanly onto the 480px Boss Arena */
+        target_x = (float)(gs->level.boss_door_x * gs->level.tile_size);
+        target_y = max_y;
+    } else {
+        float lookahead = (float)p->facing * 36.0f;
+        target_x = p->body.x + lookahead - (float)LUMPER_VIRTUAL_WIDTH * 0.45f;
+        target_y = p->body.y - (float)LUMPER_VIRTUAL_HEIGHT * 0.54f;
+    }
 
     if (target_x < 0.0f) target_x = 0.0f;
     if (target_x > max_x) target_x = max_x;
@@ -113,7 +120,7 @@ void game_state_restart_level(GameState *gs) {
     setup_current_level(gs);
 }
 
-/* Phase 4 Co-op P2 Preview AI (replaced by ENet peer packets in Phase 6) */
+/* Phase 5 Co-op P2 Preview AI (replaced by ENet peer packets in Phase 6) */
 static void simulate_p2_coop_preview(GameState *gs, Renderer *renderer, float dt) {
     Player *p1 = &gs->players[0];
     Player *p2 = &gs->players[1];
@@ -136,12 +143,12 @@ static void simulate_p2_coop_preview(GameState *gs, Renderer *renderer, float dt
         bot_in.tick_pressed |= INPUT_JUMP;
     }
 
-    if (gs->world_tick % 45 == 0) {
+    if (gs->world_tick % 40 == 0) {
         bot_in.tick_mask |= INPUT_SHOOT;
         bot_in.tick_pressed |= INPUT_SHOOT;
     }
 
-    if (fabsf(p1->body.x - p2->body.x) > 300.0f) {
+    if (fabsf(p1->body.x - p2->body.x) > 280.0f && !gs->level.boss_door_locked) {
         p2->body.x = p1->body.x - 16.0f;
         p2->body.y = p1->body.y - 12.0f;
         p2->body.vx = 0.0f;
@@ -168,13 +175,11 @@ static void update_playing(GameState *gs, const InputState *in, Renderer *render
 
     bool online = game_state_is_online(gs);
 
-    /* Online mode NEVER freezes simulation while Pause Menu is open */
     gs->sim_paused = (gs->pause_menu_open && !online);
     if (gs->sim_paused) {
         return;
     }
 
-    /* Crisp combat impact freeze (hit-stop) during charged hit-frame */
     if (shaders_in_hitstop(gs->shaders)) {
         return;
     }
@@ -184,6 +189,15 @@ static void update_playing(GameState *gs, const InputState *in, Renderer *render
 
     bool accept_p1 = !gs->pause_menu_open;
     int active_players = online ? 2 : 1;
+
+    /* F7 Developer Quick-Warp straight to the current stage's Boss Door! */
+    if (accept_p1 && IsKeyPressed(KEY_F7) && gs->level.boss_door_x > 0 && !gs->level.boss_door_locked) {
+        gs->players[0].body.x = (float)((gs->level.boss_door_x - 2) * LUMPER_TILE_SIZE);
+        gs->players[0].body.y = 13.0f * (float)LUMPER_TILE_SIZE;
+        gs->players[0].body.vx = 0.0f;
+        gs->players[0].body.vy = 0.0f;
+        snap_camera_to_player(gs);
+    }
 
     player_update(&gs->players[0], in, &gs->level, &gs->projectiles, gs->audio, renderer, accept_p1, dt);
     if (online) {
@@ -242,8 +256,7 @@ static void render_level_clear(const GameState *gs, const InputState *in) {
     render_playing_world(gs);
     DrawRectangle(0, 0, LUMPER_VIRTUAL_WIDTH, LUMPER_VIRTUAL_HEIGHT, (Color){ 6, 12, 24, 195 });
 
-    int bw = 296;
-    int bh = 118;
+    int bw = 296, bh = 118;
     int bx = (LUMPER_VIRTUAL_WIDTH - bw) / 2;
     int by = (LUMPER_VIRTUAL_HEIGHT - bh) / 2;
 

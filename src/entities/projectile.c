@@ -29,7 +29,7 @@ bool projectile_spawn(ProjectilePool *pool,
                     p->w = 22.0f;
                     p->h = 14.0f;
                     p->damage = 8;
-                    p->life = 1.10f;
+                    p->life = 1.15f;
                     p->piercing_on_kill = true;
                     break;
                 case PROJ_PLAYER_CHARGE1:
@@ -38,11 +38,23 @@ bool projectile_spawn(ProjectilePool *pool,
                     p->damage = 3;
                     p->life = 0.95f;
                     break;
+                case PROJ_ENEMY_SHOCKWAVE:
+                    p->w = 14.0f;
+                    p->h = 12.0f;
+                    p->damage = 4;
+                    p->life = 2.40f;
+                    break;
+                case PROJ_ENEMY_LASER:
+                    p->w = 18.0f;
+                    p->h = 6.0f;
+                    p->damage = 4;
+                    p->life = 2.20f;
+                    break;
                 case PROJ_ENEMY_ORB:
                     p->w = 7.0f;
                     p->h = 7.0f;
                     p->damage = 3;
-                    p->life = 2.20f;
+                    p->life = 2.40f;
                     break;
                 case PROJ_PLAYER_PELLET:
                 default:
@@ -106,7 +118,7 @@ void pop_text_spawn(ProjectilePool *pool, const char *text, float x, float y, bo
         }
     }
     if (slot < 0) {
-        slot = 0; /* Recycle oldest slot if full */
+        slot = 0;
     }
 
     PopText *pt = &pool->popups[slot];
@@ -117,7 +129,7 @@ void pop_text_spawn(ProjectilePool *pool, const char *text, float x, float y, bo
     pt->y = y;
     pt->vy = heavy ? -46.0f : -34.0f;
     pt->timer = 0.0f;
-    pt->duration = heavy ? 0.82f : 0.62f;
+    pt->duration = heavy ? 0.85f : 0.62f;
     pt->heavy = heavy;
 }
 
@@ -163,7 +175,7 @@ void projectile_pool_update(ProjectilePool *pool, const Level *lvl, float dt) {
         if (!pt->active) continue;
         pt->timer += dt;
         pt->y += pt->vy * dt;
-        pt->vy *= 0.90f; /* Crisp upward pop then hover */
+        pt->vy *= 0.90f;
         if (pt->timer >= pt->duration) {
             pt->active = false;
         }
@@ -202,6 +214,20 @@ void projectile_pool_render(const ProjectilePool *pool, const Assets *assets, Ve
             DrawEllipse((int)cx, (int)cy, 9.0f, 5.5f, Fade((Color){ 64, 210, 255, 255 }, 0.55f));
             DrawEllipse((int)cx, (int)cy, 6.5f, 3.5f, (Color){ 255, 240, 120, 255 });
             DrawEllipse((int)(cx + (float)dir * 1.5f), (int)cy, 4.0f, 2.0f, WHITE);
+        } else if (p->kind == PROJ_ENEMY_SHOCKWAVE) {
+            float pulse = 0.8f + 0.2f * sinf(p->anim_time * 32.0f);
+            DrawRectangle((int)sx, (int)(sy + 2.0f), (int)p->w, (int)(p->h - 2.0f), Fade((Color){ 255, 110, 40, 255 }, 0.75f * pulse));
+            DrawTriangle(
+                (Vector2){ sx + p->w * 0.5f, sy - 2.0f },
+                (Vector2){ sx, sy + p->h },
+                (Vector2){ sx + p->w, sy + p->h },
+                (Color){ 255, 215, 70, 255 }
+            );
+            DrawRectangle((int)sx + 3, (int)sy + 6, (int)p->w - 6, 4, WHITE);
+        } else if (p->kind == PROJ_ENEMY_LASER) {
+            DrawRectangle((int)sx - 1, (int)sy - 1, (int)p->w + 2, (int)p->h + 2, Fade((Color){ 255, 50, 90, 255 }, 0.55f));
+            DrawRectangle((int)sx, (int)sy, (int)p->w, (int)p->h, (Color){ 255, 70, 105, 255 });
+            DrawRectangle((int)sx + 2, (int)sy + 2, (int)p->w - 4, 2, WHITE);
         } else if (p->kind == PROJ_ENEMY_ORB) {
             float cx = sx + p->w * 0.5f;
             float cy = sy + p->h * 0.5f;
@@ -260,7 +286,7 @@ void projectile_pool_render(const ProjectilePool *pool, const Assets *assets, Ve
                 break;
             case VFX_EXPLOSION_BIG:
                 tid = TEX_VFX_EXPLOSION_BIG;
-                frames = 11; fw = 32; fh = 32; draw_sz = 38.0f;
+                frames = 11; fw = 32; fh = 32; draw_sz = 40.0f;
                 break;
             default:
                 break;
@@ -288,12 +314,12 @@ void projectile_pool_render(const ProjectilePool *pool, const Assets *assets, Ve
         }
     }
 
-    /* 3. Flashing Arcade Kill Callout Texts ("BOOM!", "DAMN!", "DOWN!", "KILL!") */
+    /* 3. Flashing Arcade Kill Callout Texts */
     static const Color k_heavy_flash[4] = {
-        { 255, 230,  60, 255 }, /* Electric Gold */
-        { 255, 255, 255, 255 }, /* Pure White */
-        {  72, 245, 255, 255 }, /* Neon Cyan */
-        { 255,  72, 115, 255 }  /* Arcade Crimson */
+        { 255, 230,  60, 255 },
+        { 255, 255, 255, 255 },
+        {  72, 245, 255, 255 },
+        { 255,  72, 115, 255 }
     };
     static const Color k_light_flash[2] = {
         { 255, 240, 110, 255 },
@@ -310,7 +336,6 @@ void projectile_pool_render(const ProjectilePool *pool, const Assets *assets, Ve
 
         int font_sz = pt->heavy ? 12 : 10;
         int tw = assets_measure_text(assets, pt->text, font_sz);
-        /* Tiny impact jitter during the first 120ms for extra arcade punch */
         int jx = (pt->heavy && pt->timer < 0.12f) ? GetRandomValue(-1, 1) : 0;
         int jy = (pt->heavy && pt->timer < 0.12f) ? GetRandomValue(-1, 1) : 0;
         int px = (int)floorf(pt->x - cam_pos.x) - tw / 2 + jx;
@@ -322,7 +347,6 @@ void projectile_pool_render(const ProjectilePool *pool, const Assets *assets, Ve
         Color outline = Fade(BLACK, alpha);
         Color main_col = Fade(fg, alpha);
 
-        /* Crisp 1px pixel outline */
         assets_draw_text(assets, pt->text, px - 1, py,     font_sz, outline);
         assets_draw_text(assets, pt->text, px + 1, py,     font_sz, outline);
         assets_draw_text(assets, pt->text, px,     py - 1, font_sz, outline);
