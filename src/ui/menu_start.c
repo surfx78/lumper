@@ -1,5 +1,6 @@
 #include "ui/menu_start.h"
 #include "audio/audio.h"
+#include "core/assets.h"
 #include "core/config.h"
 #include "core/game_state.h"
 
@@ -132,24 +133,24 @@ void menu_start_render(const GameState *gs, const InputState *in) {
     Color glow = Fade(accent, 0.25f + 0.25f * pulse);
 
     const char *title = "LUMPER";
-    int tw = MeasureText(title, 36);
+    int tw = assets_measure_text(gs->assets, title, 32);
     int tx = (LUMPER_VIRTUAL_WIDTH - tw) / 2;
 
-    DrawRectangle(tx - 16, 26, tw + 32, 46, (Color){ 10, 18, 34, 210 });
-    DrawRectangleLines(tx - 16, 26, tw + 32, 46, accent);
-    DrawRectangleLines(tx - 18, 24, tw + 36, 50, glow);
+    DrawRectangle(tx - 16, 24, tw + 32, 46, (Color){ 10, 18, 34, 210 });
+    DrawRectangleLines(tx - 16, 24, tw + 32, 46, accent);
+    DrawRectangleLines(tx - 18, 22, tw + 36, 50, glow);
 
-    DrawText(title, tx + 2, 32, 36, (Color){ 14, 70, 120, 255 });
-    DrawText(title, tx, 30, 36, WHITE);
+    assets_draw_text(gs->assets, title, tx + 2, 32, 32, (Color){ 14, 70, 120, 255 });
+    assets_draw_text(gs->assets, title, tx, 30, 32, WHITE);
 
     const char *sub = "CO-OP X-BUSTER PLATFORMER // 5 STAGES";
-    int sw = MeasureText(sub, 10);
-    DrawText(sub, (LUMPER_VIRTUAL_WIDTH - sw) / 2, 80, 10, (Color){ 148, 197, 235, 255 });
+    int sw = assets_measure_text(gs->assets, sub, 10);
+    assets_draw_text(gs->assets, sub, (LUMPER_VIRTUAL_WIDTH - sw) / 2, 78, 10, (Color){ 148, 197, 235, 255 });
 
-    int panel_w = 210;
+    int panel_w = 216;
     int panel_h = 112;
     int px = (LUMPER_VIRTUAL_WIDTH - panel_w) / 2;
-    int py = 104;
+    int py = 102;
 
     DrawRectangle(px, py, panel_w, panel_h, (Color){ 10, 16, 28, 225 });
     DrawRectangleLines(px, py, panel_w, panel_h, (Color){ 64, 110, 155, 255 });
@@ -161,11 +162,11 @@ void menu_start_render(const GameState *gs, const InputState *in) {
         if (sel) {
             DrawRectangle(px + 8, iy - 3, panel_w - 16, 19, (Color){ 28, 72, 118, 255 });
             DrawRectangleLines(px + 8, iy - 3, panel_w - 16, 19, accent);
-            DrawText(">", px + 14, iy + 1, 10, GOLD);
+            assets_draw_text(gs->assets, ">", px + 14, iy + 1, 10, GOLD);
         }
 
         Color col = sel ? WHITE : (Color){ 160, 178, 200, 255 };
-        DrawText(k_start_items[i], px + 28, iy + 1, 10, col);
+        assets_draw_text(gs->assets, k_start_items[i], px + 28, iy + 1, 10, col);
     }
 
     DrawRectangle(0, LUMPER_VIRTUAL_HEIGHT - 24, LUMPER_VIRTUAL_WIDTH, 24, (Color){ 8, 12, 22, 235 });
@@ -174,14 +175,14 @@ void menu_start_render(const GameState *gs, const InputState *in) {
     char footer_left[96];
     snprintf(footer_left, sizeof(footer_left), "D-Pad/Arrows: Move   %s",
              prompt_confirm_text(in->active_device));
-    DrawText(footer_left, 8, LUMPER_VIRTUAL_HEIGHT - 16, 10, LIGHTGRAY);
+    assets_draw_text(gs->assets, footer_left, 8, LUMPER_VIRTUAL_HEIGHT - 16, 9, LIGHTGRAY);
 
     char footer_right[96];
     snprintf(footer_right, sizeof(footer_right), "%s | v%s",
              input_device_label(in->active_device), LUMPER_VERSION_STR);
-    int rw = MeasureText(footer_right, 10);
-    DrawText(footer_right, LUMPER_VIRTUAL_WIDTH - rw - 8, LUMPER_VIRTUAL_HEIGHT - 16, 10,
-             in->gamepad_connected ? GREEN : GOLD);
+    int rw = assets_measure_text(gs->assets, footer_right, 9);
+    assets_draw_text(gs->assets, footer_right, LUMPER_VIRTUAL_WIDTH - rw - 8, LUMPER_VIRTUAL_HEIGHT - 16, 9,
+                     in->gamepad_connected ? GREEN : GOLD);
 }
 
 void lobby_init(LobbyState *lobby) {
@@ -345,7 +346,7 @@ void lobby_render(const GameState *gs, const InputState *in) {
 
     DrawRectangle(0, 0, LUMPER_VIRTUAL_WIDTH, 32, (Color){ 8, 14, 26, 235 });
     DrawLine(0, 32, LUMPER_VIRTUAL_WIDTH, 32, accent);
-    DrawText("ONLINE CO-OP LOBBY // 2-PLAYER ENET SESSION", 12, 10, 10, accent);
+    assets_draw_text(gs->assets, "ONLINE CO-OP LOBBY // 2-PLAYER ENET SESSION", 12, 10, 10, accent);
 
     int lx = 14, ly = 42, lw = 278, lh = 166;
     DrawRectangle(lx, ly, lw, lh, (Color){ 10, 16, 28, 230 });
@@ -377,7 +378,7 @@ void lobby_render(const GameState *gs, const InputState *in) {
         }
 
         Color lbl_col = sel ? WHITE : (Color){ 155, 175, 200, 255 };
-        DrawText(labels[i], lx + 14, ry + 2, 10, lbl_col);
+        assets_draw_text(gs->assets, labels[i], lx + 14, ry + 2, 9, lbl_col);
 
         char val[64];
         val[0] = '\0';
@@ -394,16 +395,16 @@ void lobby_render(const GameState *gs, const InputState *in) {
                     char oct[8];
                     snprintf(oct, sizeof(oct), "%u", (unsigned int)lobby->ip_octets[o]);
                     bool active_oct = (o == lobby->selected_octet);
-                    int ow = MeasureText(oct, 10);
+                    int ow = assets_measure_text(gs->assets, oct, 9);
                     if (active_oct) {
                         DrawRectangle(ox - 2, ry, ow + 4, 13, GOLD);
-                        DrawText(oct, ox, ry + 2, 10, BLACK);
+                        assets_draw_text(gs->assets, oct, ox, ry + 2, 9, BLACK);
                     } else {
-                        DrawText(oct, ox, ry + 2, 10, WHITE);
+                        assets_draw_text(gs->assets, oct, ox, ry + 2, 9, WHITE);
                     }
                     ox += ow + 2;
                     if (o < 3) {
-                        DrawText(".", ox, ry + 2, 10, GRAY);
+                        assets_draw_text(gs->assets, ".", ox, ry + 2, 9, GRAY);
                         ox += 6;
                     }
                 }
@@ -420,21 +421,20 @@ void lobby_render(const GameState *gs, const InputState *in) {
         }
 
         if (val[0] != '\0') {
-            DrawText(val, lx + 132, ry + 2, 10, val_col);
+            assets_draw_text(gs->assets, val, lx + 132, ry + 2, 9, val_col);
         }
     }
 
     int rx = 302, ry = 42, rw = 164, rh = 166;
     DrawRectangle(rx, ry, rw, rh, (Color){ 10, 16, 28, 230 });
     DrawRectangleLines(rx, ry, rw, rh, (Color){ 58, 96, 138, 255 });
-    DrawText("SQUAD (MAX 2)", rx + 10, ry + 8, 10, accent);
+    assets_draw_text(gs->assets, "SQUAD (MAX 2)", rx + 10, ry + 8, 9, accent);
 
     bool has_astro = assets_has_texture(gs->assets, TEX_PLAYER_IDLE);
     Texture2D astro = has_astro ? assets_get_texture(gs->assets, TEX_PLAYER_IDLE) : (Texture2D){ 0 };
     int frame = ((int)(lobby->anim_time * 7.0f)) % 6;
     Rectangle src = { (float)(frame * 24), 0.0f, 24.0f, 24.0f };
 
-    /* P1 Card */
     DrawRectangle(rx + 8, ry + 26, rw - 16, 56, (Color){ 16, 30, 50, 255 });
     DrawRectangleLines(rx + 8, ry + 26, rw - 16, 56, SKYBLUE);
     if (has_astro) {
@@ -443,11 +443,10 @@ void lobby_render(const GameState *gs, const InputState *in) {
     } else {
         DrawRectangle(rx + 16, ry + 38, 18, 24, (Color){ 40, 180, 255, 255 });
     }
-    DrawText("P1 // HOST", rx + 46, ry + 34, 10, WHITE);
-    DrawText("CYAN HUNTER", rx + 46, ry + 48, 10, SKYBLUE);
-    DrawText("READY", rx + 46, ry + 64, 10, GREEN);
+    assets_draw_text(gs->assets, "P1 // HOST", rx + 46, ry + 34, 9, WHITE);
+    assets_draw_text(gs->assets, "CYAN HUNTER", rx + 46, ry + 48, 9, SKYBLUE);
+    assets_draw_text(gs->assets, "READY", rx + 46, ry + 64, 9, GREEN);
 
-    /* P2 Card */
     Color p2_border = lobby->p2_ready ? (Color){ 255, 95, 110, 255 } : (Color){ 70, 80, 96, 255 };
     DrawRectangle(rx + 8, ry + 92, rw - 16, 56, (Color){ 26, 18, 30, 255 });
     DrawRectangleLines(rx + 8, ry + 92, rw - 16, 56, p2_border);
@@ -458,14 +457,14 @@ void lobby_render(const GameState *gs, const InputState *in) {
     } else {
         DrawRectangle(rx + 16, ry + 104, 18, 24, lobby->p2_ready ? (Color){ 240, 75, 95, 255 } : DARKGRAY);
     }
-    DrawText("P2 // CLIENT", rx + 46, ry + 100, 10, WHITE);
-    DrawText("CRIMSON HUNTER", rx + 46, ry + 114, 10, p2_border);
-    DrawText(lobby->p2_ready ? "READY" : "OPEN SLOT", rx + 46, ry + 130, 10,
-             lobby->p2_ready ? GREEN : GRAY);
+    assets_draw_text(gs->assets, "P2 // CLIENT", rx + 46, ry + 100, 9, WHITE);
+    assets_draw_text(gs->assets, "CRIMSON HUNTER", rx + 46, ry + 114, 9, p2_border);
+    assets_draw_text(gs->assets, lobby->p2_ready ? "READY" : "OPEN SLOT", rx + 46, ry + 130, 9,
+                     lobby->p2_ready ? GREEN : GRAY);
 
     DrawRectangle(14, 214, LUMPER_VIRTUAL_WIDTH - 28, 22, (Color){ 12, 20, 34, 235 });
     DrawRectangleLines(14, 214, LUMPER_VIRTUAL_WIDTH - 28, 22, (Color){ 50, 80, 115, 255 });
-    DrawText(lobby->status_msg, 22, 220, 10, GOLD);
+    assets_draw_text(gs->assets, lobby->status_msg, 22, 220, 9, GOLD);
 
     DrawRectangle(0, LUMPER_VIRTUAL_HEIGHT - 24, LUMPER_VIRTUAL_WIDTH, 24, (Color){ 8, 12, 22, 235 });
     DrawLine(0, LUMPER_VIRTUAL_HEIGHT - 24, LUMPER_VIRTUAL_WIDTH, LUMPER_VIRTUAL_HEIGHT - 24, (Color){ 48, 86, 128, 255 });
@@ -474,5 +473,5 @@ void lobby_render(const GameState *gs, const InputState *in) {
     snprintf(footer, sizeof(footer), "%s   %s   L/R: Change Value",
              prompt_confirm_text(in->active_device),
              prompt_cancel_text(in->active_device));
-    DrawText(footer, 8, LUMPER_VIRTUAL_HEIGHT - 16, 10, LIGHTGRAY);
+    assets_draw_text(gs->assets, footer, 8, LUMPER_VIRTUAL_HEIGHT - 16, 9, LIGHTGRAY);
 }

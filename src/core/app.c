@@ -23,8 +23,9 @@ bool app_init(App *app) {
 
     assets_init(&app->assets);
     audio_init(&app->audio);
+    shaders_init(&app->shaders);
     input_init(&app->input);
-    game_state_init(&app->game, &app->assets, &app->audio);
+    game_state_init(&app->game, &app->assets, &app->audio, &app->shaders);
 
     app->running = true;
     return true;
@@ -61,15 +62,17 @@ void app_run(App *app) {
             break;
         }
 
+        shaders_update(&app->shaders, frame_dt);
         renderer_update(&app->renderer, frame_dt);
         renderer_begin_canvas(&app->renderer, (Color){ 10, 14, 24, 255 });
         game_state_render(&app->game, &app->input, &app->renderer);
         renderer_end_canvas(&app->renderer);
-        renderer_present(&app->renderer, NULL);
+        renderer_present(&app->renderer, shaders_get_post_shader(&app->shaders));
     }
 }
 
 void app_shutdown(App *app) {
+    shaders_shutdown(&app->shaders);
     audio_shutdown(&app->audio);
     assets_shutdown(&app->assets);
     renderer_shutdown(&app->renderer);

@@ -3,6 +3,7 @@
 
 #include "audio/audio.h"
 #include "core/assets.h"
+#include "entities/projectile.h"
 #include "input/input.h"
 #include "levels/level.h"
 #include "physics/physics.h"
@@ -14,6 +15,9 @@
 
 #define PLAYER_MAX_AFTERIMAGES 6
 #define PLAYER_MAX_DUST        12
+
+#define PLAYER_CHARGE_T1_SEC   0.45f
+#define PLAYER_CHARGE_T2_SEC   1.10f
 
 typedef enum PlayerAnimState {
     PANIM_IDLE = 0,
@@ -58,7 +62,7 @@ typedef struct Player {
     float coyote_timer;
     float jump_buffer_timer;
     float wall_coyote_timer;
-    int last_wall_dir; /* -1 left wall, +1 right wall */
+    int last_wall_dir;
     float wall_jump_lock_timer;
     bool wall_sliding;
     int wall_slide_dir;
@@ -72,6 +76,12 @@ typedef struct Player {
     float dash_cooldown_timer;
     int dash_dir;
     float drop_oneway_timer;
+
+    /* Buster & 2-Tier Charge Shot */
+    float fire_cooldown;
+    float charge_time;
+    int charge_tier; /* 0 = none, 1 = semi, 2 = full X-charge */
+    float shoot_flash_timer;
 
     /* Damage & Respawn */
     float invuln_timer;
@@ -90,9 +100,16 @@ typedef struct Player {
 } Player;
 
 void player_init(Player *p, int slot, Vector2 spawn_pos);
+void player_apply_damage(Player *p,
+                         int dmg,
+                         float knock_dir,
+                         const AudioSystem *audio,
+                         Renderer *renderer,
+                         const InputState *in);
 void player_update(Player *p,
                    const InputState *in,
                    const Level *lvl,
+                   ProjectilePool *proj,
                    const AudioSystem *audio,
                    Renderer *renderer,
                    bool accept_input,

@@ -49,16 +49,23 @@ static void setup_current_level(GameState *gs) {
     gs->screen_timer = 0.0f;
     gs->gameover_selected = 0;
 
+    if (gs->shaders) {
+        shaders_reset(gs->shaders);
+    }
+
     level_load(&gs->level, gs->current_level);
+    projectile_pool_init(&gs->projectiles);
+    enemy_pool_populate_level(&gs->enemies, &gs->level);
     player_init(&gs->players[0], 0, gs->level.spawn_p1);
     player_init(&gs->players[1], 1, gs->level.spawn_p2);
     snap_camera_to_player(gs);
 }
 
-void game_state_init(GameState *gs, const Assets *assets, const AudioSystem *audio) {
+void game_state_init(GameState *gs, const Assets *assets, const AudioSystem *audio, ShaderSystem *shaders) {
     memset(gs, 0, sizeof(*gs));
     gs->assets = assets;
     gs->audio = audio;
+    gs->shaders = shaders;
     gs->screen = SCREEN_START_MENU;
     gs->session_mode = SESSION_OFFLINE_SOLO;
     gs->current_level = 1;
@@ -85,6 +92,9 @@ void game_state_enter_screen(GameState *gs, GameScreen next_screen) {
     gs->sim_paused = false;
     gs->screen_timer = 0.0f;
     gs->gameover_selected = 0;
+    if (gs->shaders) {
+        shaders_reset(gs->shaders);
+    }
 }
 
 void game_state_start_campaign(GameState *gs, GameSessionMode mode, int level_id) {
@@ -103,7 +113,7 @@ void game_state_restart_level(GameState *gs) {
     setup_current_level(gs);
 }
 
-/* Phase 3 Co-op P2 Preview AI (replaced by ENet peer packets in Phase 6) */
+/* Phase 4 Co-op P2 Preview AI (replaced by ENet peer packets in Phase 6) */
 static void simulate_p2_coop_preview(GameState *gs, Renderer *renderer, float dt) {
     Player *p1 = &gs->players[0];
     Player *p2 = &gs->players[1];
@@ -126,7 +136,11 @@ static void simulate_p2_coop_preview(GameState *gs, Renderer *renderer, float dt
         bot_in.tick_pressed |= INPUT_JUMP;
     }
 
-    /* Teleport P2 near P1 if left far behind */
+    if (gs->world_tick % 45 == 0) {
+        bot_in.tick_mask |= INPUT_SHOOT;
+        bot_in.tick_pressed |= INPUT_SHOOT;
+    }
+
     if (fabsf(p1->body.x - p2->body.x) > 300.0f) {
         p2->body.x = p1->body.x - 16.0f;
         p2->body.y = p1->body.y - 12.0f;
@@ -134,11 +148,10 @@ static void simulate_p2_coop_preview(GameState *gs, Renderer *renderer, float dt
         p2->body.vy = 0.0f;
     }
 
-    player_update(p2, &bot_in, &gs->level, NULL, renderer, true, dt);
+    player_update(p2, &bot_in, &gs->level, &gs->projectiles, NULL, renderer, true, dt);
 }
 
 static void update_playing(GameState *gs, const InputState *in, Renderer *renderer, float dt) {
-    /* 1. Pause Menu toggle & navigation */
     if (!gs->pause_menu_open) {
         if (input_is_pressed(in, INPUT_PAUSE)) {
             gs->pause_menu_open = true;
@@ -153,26 +166,37 @@ static void update_playing(GameState *gs, const InputState *in, Renderer *render
         }
     }
 
-    /* 2. Critical EPC rule: Online mode NEVER freezes simulation while paused */
-    gs->sim_paused = (gs->pause_menu_open && !game_state_is_online(gs));
+    bool online = game_state_is_online(gs);
+
+    /* Online mode NEVER freezes simulation while Pause Menu is open */
+    gs->sim_paused = (gs->pause_menu_open && !online);
     if (gs->sim_paused) {
         return;
     }
 
-    /* 3. Advance deterministic 60 Hz world simulation */
+    /* Crisp combat impact freeze (hit-stop) during charged hit-frame */
+    if (shaders_in_hitstop(gs->shaders)) {
+        return;
+    }
+
     gs->world_tick++;
     gs->stage_time_sec += dt;
 
     bool accept_p1 = !gs->pause_menu_open;
-    player_update(&gs->players[0], in, &gs->level, gs->audio, renderer, accept_p1, dt);
+    int active_players = online ? 2 : 1;
 
-    if (game_state_is_online(gs)) {
+    player_update(&gs->players[0], in, &gs->level, &gs->projectiles, gs->audio, renderer, accept_p1, dt);
+    if (online) {
         simulate_p2_coop_preview(gs, renderer, dt);
     }
 
+    projectile_pool_update(&gs->projectiles, &gs->level, dt);
+    enemy_pool_update(&gs->enemies, &gs->level, gs->players, active_players,
+                      &gs->projectiles, gs->audio, renderer, gs->shaders,
+                      in, gs->cam_pos, online, dt);
+
     update_camera(gs, dt);
 
-    /* 4. Stage Exit / Death / Quick Test Keys */
     if (gs->players[0].reached_goal || (accept_p1 && IsKeyPressed(KEY_F5))) {
         audio_play_sfx(gs->audio, SFX_STAGE_CLEAR);
         game_state_enter_screen(gs, SCREEN_LEVEL_CLEAR);
@@ -188,11 +212,13 @@ static void update_playing(GameState *gs, const InputState *in, Renderer *render
 
 static void render_playing_world(const GameState *gs) {
     level_render(&gs->level, gs->assets, gs->cam_pos, gs->stage_time_sec);
+    enemy_pool_render(&gs->enemies, gs->assets, gs->cam_pos);
 
     if (game_state_is_online(gs)) {
         player_render(&gs->players[1], gs->assets, gs->cam_pos);
     }
     player_render(&gs->players[0], gs->assets, gs->cam_pos);
+    projectile_pool_render(&gs->projectiles, gs->assets, gs->cam_pos);
 }
 
 static void update_level_clear(GameState *gs, const InputState *in, float dt) {
@@ -216,8 +242,8 @@ static void render_level_clear(const GameState *gs, const InputState *in) {
     render_playing_world(gs);
     DrawRectangle(0, 0, LUMPER_VIRTUAL_WIDTH, LUMPER_VIRTUAL_HEIGHT, (Color){ 6, 12, 24, 195 });
 
-    int bw = 276;
-    int bh = 114;
+    int bw = 296;
+    int bh = 118;
     int bx = (LUMPER_VIRTUAL_WIDTH - bw) / 2;
     int by = (LUMPER_VIRTUAL_HEIGHT - bh) / 2;
 
@@ -226,16 +252,16 @@ static void render_level_clear(const GameState *gs, const InputState *in) {
 
     char hdr[64];
     snprintf(hdr, sizeof(hdr), "STAGE 0%d CLEARED!", gs->current_level);
-    int hw = MeasureText(hdr, 20);
-    DrawText(hdr, (LUMPER_VIRTUAL_WIDTH - hw) / 2, by + 16, 20, (Color){ 80, 255, 180, 255 });
+    int hw = assets_measure_text(gs->assets, hdr, 18);
+    assets_draw_text(gs->assets, hdr, (LUMPER_VIRTUAL_WIDTH - hw) / 2, by + 16, 18, (Color){ 80, 255, 180, 255 });
 
-    int nw = MeasureText(gs->level.name, 10);
-    DrawText(gs->level.name, (LUMPER_VIRTUAL_WIDTH - nw) / 2, by + 44, 10, WHITE);
+    int nw = assets_measure_text(gs->assets, gs->level.name, 10);
+    assets_draw_text(gs->assets, gs->level.name, (LUMPER_VIRTUAL_WIDTH - nw) / 2, by + 46, 10, WHITE);
 
     char tbuf[48];
     snprintf(tbuf, sizeof(tbuf), "CLEAR TIME: %.1fs", gs->stage_time_sec);
-    int tw = MeasureText(tbuf, 10);
-    DrawText(tbuf, (LUMPER_VIRTUAL_WIDTH - tw) / 2, by + 62, 10, GOLD);
+    int tw = assets_measure_text(gs->assets, tbuf, 10);
+    assets_draw_text(gs->assets, tbuf, (LUMPER_VIRTUAL_WIDTH - tw) / 2, by + 64, 10, GOLD);
 
     const char *next_msg = (gs->current_level >= LUMPER_TOTAL_LEVELS)
                                ? "Press Confirm to view CREDITS"
@@ -245,8 +271,8 @@ static void render_level_clear(const GameState *gs, const InputState *in) {
                        ? "Press [A] to view CREDITS"
                        : "Press [A] for NEXT STAGE";
     }
-    int mw = MeasureText(next_msg, 10);
-    DrawText(next_msg, (LUMPER_VIRTUAL_WIDTH - mw) / 2, by + 88, 10, SKYBLUE);
+    int mw = assets_measure_text(gs->assets, next_msg, 10);
+    assets_draw_text(gs->assets, next_msg, (LUMPER_VIRTUAL_WIDTH - mw) / 2, by + 90, 10, SKYBLUE);
 }
 
 static void update_game_over(GameState *gs, const InputState *in, float dt) {
@@ -270,21 +296,21 @@ static void render_game_over(const GameState *gs) {
     DrawRectangle(0, 0, LUMPER_VIRTUAL_WIDTH, LUMPER_VIRTUAL_HEIGHT, (Color){ 16, 8, 12, 255 });
 
     const char *hdr = "MISSION FAILED";
-    int hw = MeasureText(hdr, 24);
-    DrawText(hdr, (LUMPER_VIRTUAL_WIDTH - hw) / 2, 74, 24, (Color){ 245, 72, 88, 255 });
+    int hw = assets_measure_text(gs->assets, hdr, 22);
+    assets_draw_text(gs->assets, hdr, (LUMPER_VIRTUAL_WIDTH - hw) / 2, 72, 22, (Color){ 245, 72, 88, 255 });
 
     const char *opts[2] = { "RETRY STAGE", "RETURN TO TITLE" };
     for (int i = 0; i < 2; ++i) {
         bool sel = (i == gs->gameover_selected);
         int oy = 128 + i * 24;
-        int ow = 150;
+        int ow = 160;
         int ox = (LUMPER_VIRTUAL_WIDTH - ow) / 2;
         if (sel) {
             DrawRectangle(ox, oy - 4, ow, 20, (Color){ 78, 22, 32, 255 });
             DrawRectangleLines(ox, oy - 4, ow, 20, (Color){ 255, 110, 120, 255 });
-            DrawText(">", ox + 8, oy + 1, 10, GOLD);
+            assets_draw_text(gs->assets, ">", ox + 8, oy + 1, 10, GOLD);
         }
-        DrawText(opts[i], ox + 22, oy + 1, 10, sel ? WHITE : GRAY);
+        assets_draw_text(gs->assets, opts[i], ox + 22, oy + 1, 10, sel ? WHITE : GRAY);
     }
 }
 

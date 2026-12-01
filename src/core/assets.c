@@ -1,5 +1,7 @@
 #include "core/assets.h"
 
+#include <math.h>
+#include <stddef.h>
 #include <string.h>
 
 static const char *k_texture_paths[TEX_COUNT] = {
@@ -12,8 +14,14 @@ static const char *k_texture_paths[TEX_COUNT] = {
     "assets/sprites/vfx/small_explosion.png",
     "assets/sprites/vfx/big_explosion.png",
     "assets/sprites/vfx/hit_sparks.png",
+    "assets/sprites/vfx/bullet_impacts.png",
+    "assets/sprites/vfx/muzzle_flashes.png",
     "assets/sprites/vfx/charge_ring_01.png",
     "assets/sprites/vfx/charge_ring_02.png",
+    "assets/sprites/projectiles/bullets_plasma.png",
+    "assets/sprites/projectiles/rpg_round.png",
+    "assets/sprites/warfare/Wasp.png",
+    "assets/sprites/warfare/Spider.png",
     "assets/tilesets/blocks/stone_packed.png",
     "assets/tilesets/blocks/rock_packed.png",
     "assets/tilesets/blocks/marble_packed.png",
@@ -69,8 +77,8 @@ void assets_init(Assets *a) {
         }
     }
 
-    if (FileExists("assets/fonts/pixel_square.ttf")) {
-        a->font_ui = LoadFontEx("assets/fonts/pixel_square.ttf", 16, NULL, 0);
+    if (FileExists("assets/fonts/mini_square.ttf")) {
+        a->font_ui = LoadFontEx("assets/fonts/mini_square.ttf", 10, NULL, 0);
         if (a->font_ui.texture.id > 0) {
             SetTextureFilter(a->font_ui.texture, TEXTURE_FILTER_POINT);
             a->font_ui_loaded = true;
@@ -78,7 +86,7 @@ void assets_init(Assets *a) {
     }
 
     if (FileExists("assets/fonts/future.ttf")) {
-        a->font_title = LoadFontEx("assets/fonts/future.ttf", 36, NULL, 0);
+        a->font_title = LoadFontEx("assets/fonts/future.ttf", 32, NULL, 0);
         if (a->font_title.texture.id > 0) {
             SetTextureFilter(a->font_title.texture, TEXTURE_FILTER_POINT);
             a->font_title_loaded = true;
@@ -120,4 +128,36 @@ int assets_get_bottom_pad(const Assets *a, TextureAssetId id) {
         return 0;
     }
     return a->tex_bottom_pad[id];
+}
+
+void assets_draw_text(const Assets *a, const char *text, int x, int y, int font_size, Color color) {
+    if (!text) return;
+
+    if (a != NULL) {
+        if (font_size >= 16 && a->font_title_loaded) {
+            DrawTextEx(a->font_title, text, (Vector2){ (float)x, (float)y }, (float)font_size, 1.0f, color);
+            return;
+        }
+        if (a->font_ui_loaded) {
+            DrawTextEx(a->font_ui, text, (Vector2){ (float)x, (float)y }, (float)font_size, 1.0f, color);
+            return;
+        }
+    }
+    DrawText(text, x, y, font_size, color);
+}
+
+int assets_measure_text(const Assets *a, const char *text, int font_size) {
+    if (!text) return 0;
+
+    if (a != NULL) {
+        if (font_size >= 16 && a->font_title_loaded) {
+            Vector2 sz = MeasureTextEx(a->font_title, text, (float)font_size, 1.0f);
+            return (int)ceilf(sz.x);
+        }
+        if (a->font_ui_loaded) {
+            Vector2 sz = MeasureTextEx(a->font_ui, text, (float)font_size, 1.0f);
+            return (int)ceilf(sz.x);
+        }
+    }
+    return MeasureText(text, font_size);
 }

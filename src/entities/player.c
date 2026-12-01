@@ -3,7 +3,7 @@
 #include <math.h>
 #include <string.h>
 
-/* Mega Man X Movement Tuning (16px tile scale, 60 Hz deterministic) */
+/* Mega Man X Movement Tuning (Locked from Phase 3.1) */
 #define P_HITBOX_W           12.0f
 #define P_HITBOX_H           20.0f
 #define P_GRAVITY            880.0f
@@ -15,13 +15,11 @@
 #define P_AIR_ACCEL          1550.0f
 #define P_AIR_DECEL          420.0f
 
-/* 60px (~3.75 tiles) max jump height: clears 3-tile catwalks cleanly */
 #define P_JUMP_VEL           -325.0f
 #define P_JUMP_CUT_MULT      0.45f
 #define P_COYOTE_SEC         0.09f
 #define P_JUMP_BUFFER_SEC    0.10f
 
-/* Tuned for smooth single-wall climbing + snappy two-wall / dash-wall leaps */
 #define P_WALL_SLIDE_SPEED   50.0f
 #define P_WALL_COYOTE_SEC    0.10f
 #define P_WALL_JUMP_VX       148.0f
@@ -33,6 +31,11 @@
 #define P_DASH_DURATION      0.22f
 #define P_AIR_DASH_DURATION  0.16f
 #define P_DASH_COOLDOWN      0.13f
+
+#define P_PELLET_SPEED       395.0f
+#define P_CHARGE1_SPEED      365.0f
+#define P_CHARGE2_SPEED      340.0f
+#define P_FIRE_COOLDOWN      0.11f
 
 static float approach(float val, float target, float delta) {
     if (val < target) {
@@ -76,8 +79,49 @@ static void spawn_ghost(Player *p) {
     }
 }
 
-static void apply_damage(Player *p, int dmg, float knock_dir, const AudioSystem *audio,
-                         Renderer *renderer, const InputState *in) {
+static void fire_buster_shot(Player *p,
+                             ProjectilePool *proj,
+                             ProjectileKind kind,
+                             const AudioSystem *audio,
+                             Renderer *renderer,
+                             const InputState *in) {
+    if (!proj) return;
+
+    /* Wall-sliding hunters aim outward away from the wall */
+    int aim_dir = p->wall_sliding ? (-p->wall_slide_dir) : p->facing;
+    float muzzle_x = (aim_dir > 0) ? (p->body.x + p->body.w + 4.0f) : (p->body.x - 4.0f);
+    float muzzle_y = p->body.y + 9.0f;
+
+    float speed = P_PELLET_SPEED;
+    if (kind == PROJ_PLAYER_CHARGE1) speed = P_CHARGE1_SPEED;
+    else if (kind == PROJ_PLAYER_CHARGE2) speed = P_CHARGE2_SPEED;
+
+    if (projectile_spawn(proj, kind, p->slot, muzzle_x, muzzle_y, (float)aim_dir * speed, 0.0f)) {
+        vfx_spawn(proj, VFX_MUZZLE, muzzle_x, muzzle_y, aim_dir);
+        p->fire_cooldown = P_FIRE_COOLDOWN;
+        p->shoot_flash_timer = 0.12f;
+
+        if (kind == PROJ_PLAYER_CHARGE2) {
+            audio_play_sfx_pitch(audio, SFX_CHARGE_SHOT, 0.92f, 0.92f);
+            renderer_add_shake(renderer, 3.2f, 0.12f);
+            if (in) input_trigger_rumble(in, 0.55f, 0.70f, 0.11f);
+        } else if (kind == PROJ_PLAYER_CHARGE1) {
+            audio_play_sfx_pitch(audio, SFX_CHARGE_SHOT, 1.18f, 0.78f);
+            renderer_add_shake(renderer, 1.6f, 0.07f);
+            if (in) input_trigger_rumble(in, 0.25f, 0.42f, 0.06f);
+        } else {
+            audio_play_sfx_pitch(audio, SFX_BUSTER_SHOT, 1.0f + (float)GetRandomValue(-4, 4) * 0.015f, 0.65f);
+            if (in) input_trigger_rumble(in, 0.08f, 0.18f, 0.03f);
+        }
+    }
+}
+
+void player_apply_damage(Player *p,
+                         int dmg,
+                         float knock_dir,
+                         const AudioSystem *audio,
+                         Renderer *renderer,
+                         const InputState *in) {
     if (p->invuln_timer > 0.0f || p->dead) {
         return;
     }
@@ -120,6 +164,7 @@ void player_init(Player *p, int slot, Vector2 spawn_pos) {
 void player_update(Player *p,
                    const InputState *in,
                    const Level *lvl,
+                   ProjectilePool *proj,
                    const AudioSystem *audio,
                    Renderer *renderer,
                    bool accept_input,
@@ -152,6 +197,8 @@ void player_update(Player *p,
     if (p->drop_oneway_timer > 0.0f)    p->drop_oneway_timer -= dt;
     if (p->invuln_timer > 0.0f)         p->invuln_timer -= dt;
     if (p->hurt_lock_timer > 0.0f)      p->hurt_lock_timer -= dt;
+    if (p->fire_cooldown > 0.0f)        p->fire_cooldown -= dt;
+    if (p->shoot_flash_timer > 0.0f)    p->shoot_flash_timer -= dt;
 
     bool prev_on_ground = p->body.on_ground;
 
@@ -161,22 +208,27 @@ void player_update(Player *p,
     bool jump_released = false;
     bool dash_pressed = false;
     bool dash_held = false;
+    bool shoot_pressed = false;
+    bool shoot_held = false;
+    bool shoot_released = false;
 
     if (accept_input && in != NULL && p->hurt_lock_timer <= 0.0f) {
         if (input_is_down(in, INPUT_LEFT))  move_x -= 1.0f;
         if (input_is_down(in, INPUT_RIGHT)) move_x += 1.0f;
-        hold_down     = input_is_down(in, INPUT_DOWN);
-        jump_pressed  = input_is_pressed(in, INPUT_JUMP);
-        jump_released = input_is_released(in, INPUT_JUMP);
-        dash_pressed  = input_is_pressed(in, INPUT_DASH);
-        dash_held     = input_is_down(in, INPUT_DASH);
+        hold_down      = input_is_down(in, INPUT_DOWN);
+        jump_pressed   = input_is_pressed(in, INPUT_JUMP);
+        jump_released  = input_is_released(in, INPUT_JUMP);
+        dash_pressed   = input_is_pressed(in, INPUT_DASH);
+        dash_held      = input_is_down(in, INPUT_DASH);
+        shoot_pressed  = input_is_pressed(in, INPUT_SHOOT);
+        shoot_held     = input_is_down(in, INPUT_SHOOT);
+        shoot_released = input_is_released(in, INPUT_SHOOT);
     }
 
     if (jump_pressed) {
         p->jump_buffer_timer = P_JUMP_BUFFER_SEC;
     }
 
-    /* Drop through one-way catwalk with Down + Jump */
     if (hold_down && jump_pressed && p->body.on_ground && p->body.on_oneway) {
         p->drop_oneway_timer = 0.18f;
         p->jump_buffer_timer = 0.0f;
@@ -188,6 +240,44 @@ void player_update(Player *p,
 
     if (move_x != 0.0f && !p->is_dashing && p->wall_jump_lock_timer <= 0.0f) {
         p->facing = (move_x > 0.0f) ? 1 : -1;
+    }
+
+    /* --- Buster Tap-Fire & 2-Tier Hold-to-Charge --- */
+    if (accept_input && in != NULL && proj != NULL && p->hurt_lock_timer <= 0.0f) {
+        if (shoot_pressed && p->fire_cooldown <= 0.0f &&
+            projectile_count_by_owner(proj, p->slot, true) < 3) {
+            fire_buster_shot(p, proj, PROJ_PLAYER_PELLET, audio, renderer, in);
+        }
+
+        if (shoot_held) {
+            int prev_tier = p->charge_tier;
+            p->charge_time += dt;
+            if (p->charge_time >= PLAYER_CHARGE_T2_SEC) {
+                p->charge_tier = 2;
+            } else if (p->charge_time >= PLAYER_CHARGE_T1_SEC) {
+                p->charge_tier = 1;
+            } else {
+                p->charge_tier = 0;
+            }
+
+            if (prev_tier < 2 && p->charge_tier == 2) {
+                audio_play_sfx_pitch(audio, SFX_CHARGE_READY, 1.05f, 0.72f);
+                input_trigger_rumble(in, 0.20f, 0.35f, 0.06f);
+            } else if (prev_tier < 1 && p->charge_tier == 1) {
+                audio_play_sfx_pitch(audio, SFX_CHARGE_READY, 0.82f, 0.40f);
+            }
+        } else if (shoot_released) {
+            if (p->charge_tier == 2) {
+                fire_buster_shot(p, proj, PROJ_PLAYER_CHARGE2, audio, renderer, in);
+            } else if (p->charge_tier == 1) {
+                fire_buster_shot(p, proj, PROJ_PLAYER_CHARGE1, audio, renderer, in);
+            }
+            p->charge_time = 0.0f;
+            p->charge_tier = 0;
+        }
+    } else if (!accept_input && p->charge_tier > 0) {
+        /* Keep charge safely capped while online pause overlay is open */
+        if (p->charge_time > PLAYER_CHARGE_T2_SEC) p->charge_time = PLAYER_CHARGE_T2_SEC;
     }
 
     /* --- Ground & Air Dash Initiation --- */
@@ -294,7 +384,6 @@ void player_update(Player *p,
         p->body.vy *= P_JUMP_CUT_MULT;
     }
 
-    /* --- Standard Horizontal Control --- */
     if (!p->is_dashing && p->hurt_lock_timer <= 0.0f) {
         if (p->wall_jump_lock_timer <= 0.0f) {
             float max_spd = (p->dash_jumping && !p->body.on_ground) ? P_DASH_JUMP_SPEED : P_RUN_SPEED;
@@ -314,7 +403,6 @@ void player_update(Player *p,
         }
     }
 
-    /* --- Gravity --- */
     if (!p->is_air_dashing) {
         p->body.vy += P_GRAVITY * dt;
         if (p->body.vy > P_MAX_FALL) {
@@ -322,11 +410,9 @@ void player_update(Player *p,
         }
     }
 
-    /* --- Swept Tilemap Collision --- */
     p->body.drop_through_oneway = (p->drop_oneway_timer > 0.0f);
     physics_move_and_collide(&p->body, lvl, dt);
 
-    /* --- Ground & Wall-Slide State --- */
     if (p->body.on_ground) {
         if (!prev_on_ground) {
             audio_play_sfx_pitch(audio, SFX_LAND, 1.0f, 0.50f);
@@ -375,11 +461,11 @@ void player_update(Player *p,
     }
 
     if (p->body.touching_hazard) {
-        apply_damage(p, 4, (float)(-p->facing), audio, renderer, in);
+        player_apply_damage(p, 4, (float)(-p->facing), audio, renderer, in);
     }
 
     if (p->body.y > level_pixel_height(lvl) + 32.0f) {
-        apply_damage(p, 6, 0.0f, audio, renderer, in);
+        player_apply_damage(p, 6, 0.0f, audio, renderer, in);
         if (!p->dead) {
             p->body.x = p->safe_pos.x;
             p->body.y = p->safe_pos.y;
@@ -452,7 +538,6 @@ static void draw_hunter_sprite(const Assets *assets, float sx, float sy,
 
     if (assets_has_texture(assets, tex_id)) {
         Texture2D tex = assets_get_texture(assets, tex_id);
-        /* Lock boots pixel-flush to the hitbox bottom using measured transparent padding */
         int foot_pad = assets_get_bottom_pad(assets, TEX_PLAYER_IDLE);
         Rectangle src = {
             (float)(frame * 24),
@@ -470,6 +555,35 @@ static void draw_hunter_sprite(const Assets *assets, float sx, float sy,
     } else {
         DrawRectangle((int)sx, (int)sy, (int)P_HITBOX_W, (int)P_HITBOX_H, tint);
         DrawRectangleLines((int)sx, (int)sy, (int)P_HITBOX_W, (int)P_HITBOX_H, WHITE);
+    }
+}
+
+static void draw_charge_aura(const Player *p, const Assets *assets, float cx, float cy) {
+    if (p->charge_tier <= 0) return;
+
+    float pulse = 0.5f + 0.5f * sinf(p->anim_timer * (p->charge_tier == 2 ? 28.0f : 16.0f));
+    Color ring_col = (p->charge_tier == 2)
+                         ? ((pulse > 0.5f) ? GOLD : (Color){ 90, 245, 255, 255 })
+                         : (Color){ 56, 200, 255, 255 };
+
+    if (assets_has_texture(assets, TEX_VFX_CHARGE_RING_1)) {
+        Texture2D r1 = assets_get_texture(assets, TEX_VFX_CHARGE_RING_1);
+        float sz = (p->charge_tier == 2) ? (28.0f + 5.0f * pulse) : (22.0f + 3.0f * pulse);
+        Rectangle src = { 0.0f, 0.0f, (float)r1.width, (float)r1.height };
+        Rectangle dst = { cx, cy, sz, sz };
+        DrawTexturePro(r1, src, dst, (Vector2){ sz * 0.5f, sz * 0.5f },
+                       p->anim_timer * 220.0f, Fade(ring_col, 0.45f + 0.30f * pulse));
+    } else {
+        DrawCircleLines((int)cx, (int)cy, 12.0f + 2.0f * pulse, ring_col);
+    }
+
+    if (p->charge_tier == 2 && assets_has_texture(assets, TEX_VFX_CHARGE_RING_2)) {
+        Texture2D r2 = assets_get_texture(assets, TEX_VFX_CHARGE_RING_2);
+        float sz2 = 34.0f - 4.0f * pulse;
+        Rectangle src2 = { 0.0f, 0.0f, (float)r2.width, (float)r2.height };
+        Rectangle dst2 = { cx, cy, sz2, sz2 };
+        DrawTexturePro(r2, src2, dst2, (Vector2){ sz2 * 0.5f, sz2 * 0.5f },
+                       -p->anim_timer * 300.0f, Fade(WHITE, 0.35f + 0.30f * pulse));
     }
 }
 
@@ -509,11 +623,24 @@ void player_render(const Player *p, const Assets *assets, Vector2 cam_pos) {
 
     float sx = p->body.x - cam_pos.x;
     float sy = p->body.y - cam_pos.y;
-    Color draw_tint = (p->hurt_lock_timer > 0.0f) ? RED : p->tint;
-    int render_facing = p->wall_sliding ? (-p->wall_slide_dir) : p->facing;
+    float cx = sx + p->body.w * 0.5f;
+    float cy = sy + p->body.h * 0.5f;
 
+    /* Render Charge Aura behind Hunter */
+    draw_charge_aura(p, assets, cx, cy);
+
+    Color draw_tint = p->tint;
+    if (p->hurt_lock_timer > 0.0f) {
+        draw_tint = RED;
+    } else if (p->charge_tier == 2 && ((int)(p->anim_timer * 24.0f) % 2 == 0)) {
+        draw_tint = (Color){ 255, 245, 165, 255 };
+    } else if (p->charge_tier == 1 && ((int)(p->anim_timer * 14.0f) % 2 == 0)) {
+        draw_tint = (Color){ 175, 245, 255, 255 };
+    }
+
+    int render_facing = p->wall_sliding ? (-p->wall_slide_dir) : p->facing;
     draw_hunter_sprite(assets, sx, sy, render_facing, p->anim, p->anim_timer, draw_tint);
 
     const char *tag = (p->slot == 0) ? "P1" : "P2";
-    DrawText(tag, (int)floorf(sx), (int)floorf(sy - 10.0f), 10, p->tint);
+    assets_draw_text(assets, tag, (int)floorf(sx), (int)floorf(sy - 11.0f), 8, p->tint);
 }

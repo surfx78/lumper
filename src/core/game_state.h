@@ -4,10 +4,13 @@
 #include "audio/audio.h"
 #include "core/assets.h"
 #include "core/config.h"
+#include "entities/enemy.h"
 #include "entities/player.h"
+#include "entities/projectile.h"
 #include "input/input.h"
 #include "levels/level.h"
 #include "render/renderer.h"
+#include "render/shaders.h"
 #include "ui/hud.h"
 #include "ui/menu_pause.h"
 #include "ui/menu_start.h"
@@ -36,7 +39,6 @@ typedef struct GameState {
     GameScreen screen;
     GameSessionMode session_mode;
 
-    /* Pause overlay is decoupled from simulation freeze for Online Co-op */
     bool pause_menu_open;
     bool sim_paused;
     bool quit_requested;
@@ -50,10 +52,13 @@ typedef struct GameState {
     /* Non-owning handles to engine subsystems */
     const Assets *assets;
     const AudioSystem *audio;
+    ShaderSystem *shaders;
 
-    /* Active Stage & Entities */
+    /* Active Stage & Combat Entities */
     Level level;
     Player players[LUMPER_MAX_PLAYERS];
+    ProjectilePool projectiles;
+    EnemyPool enemies;
     Vector2 cam_pos;
 
     /* UI Substates */
@@ -63,7 +68,7 @@ typedef struct GameState {
     CreditsState credits;
 } GameState;
 
-void game_state_init(GameState *gs, const Assets *assets, const AudioSystem *audio);
+void game_state_init(GameState *gs, const Assets *assets, const AudioSystem *audio, ShaderSystem *shaders);
 bool game_state_is_online(const GameState *gs);
 const char *game_state_level_name(const GameState *gs);
 

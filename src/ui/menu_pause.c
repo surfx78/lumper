@@ -1,5 +1,6 @@
 #include "ui/menu_pause.h"
 #include "audio/audio.h"
+#include "core/assets.h"
 #include "core/config.h"
 #include "core/game_state.h"
 
@@ -108,7 +109,7 @@ void menu_pause_render(const GameState *gs, const InputState *in, const Renderer
     DrawRectangle(0, 0, LUMPER_VIRTUAL_WIDTH, LUMPER_VIRTUAL_HEIGHT,
                   online ? (Color){ 6, 12, 22, 125 } : (Color){ 4, 8, 16, 185 });
 
-    int pw = 236, ph = 158;
+    int pw = 248, ph = 160;
     int px = (LUMPER_VIRTUAL_WIDTH - pw) / 2;
     int py = (LUMPER_VIRTUAL_HEIGHT - ph) / 2;
 
@@ -122,11 +123,11 @@ void menu_pause_render(const GameState *gs, const InputState *in, const Renderer
     if (online) {
         float pulse = 0.5f + 0.5f * sinf(pause->anim_time * 6.0f);
         DrawCircle(px + 14, py + 14, 4.0f, Fade((Color){ 255, 70, 90, 255 }, 0.45f + 0.55f * pulse));
-        DrawText("ONLINE MENU (WORLD LIVE)", px + 24, py + 6, 10, WHITE);
-        DrawText("Simulation continues during Co-op!", px + 24, py + 17, 10, SKYBLUE);
+        assets_draw_text(gs->assets, "ONLINE MENU (WORLD LIVE)", px + 24, py + 5, 10, WHITE);
+        assets_draw_text(gs->assets, "Simulation continues during Co-op!", px + 24, py + 17, 8, SKYBLUE);
     } else {
-        DrawText("GAME PAUSED", px + 12, py + 6, 10, GOLD);
-        DrawText("Offline simulation frozen", px + 12, py + 17, 10, LIGHTGRAY);
+        assets_draw_text(gs->assets, "GAME PAUSED", px + 12, py + 5, 10, GOLD);
+        assets_draw_text(gs->assets, "Offline simulation frozen", px + 12, py + 17, 8, LIGHTGRAY);
     }
 
     char scale_label[40];
@@ -153,16 +154,16 @@ void menu_pause_render(const GameState *gs, const InputState *in, const Renderer
         if (sel) {
             DrawRectangle(px + 10, iy - 3, pw - 20, 18, (Color){ 26, 62, 104, 255 });
             DrawRectangleLines(px + 10, iy - 3, pw - 20, 18, border);
-            DrawText(">", px + 16, iy + 1, 10, GOLD);
+            assets_draw_text(gs->assets, ">", px + 16, iy + 1, 10, GOLD);
         }
 
         Color col = disabled ? GRAY : (sel ? WHITE : (Color){ 170, 185, 205, 255 });
-        DrawText(items[i], px + 28, iy + 1, 10, col);
+        assets_draw_text(gs->assets, items[i], px + 28, iy + 1, 9, col);
     }
 
     const char *hint = (in->active_device == INPUT_DEVICE_KEYBOARD)
                            ? "[Esc] Resume   [Enter/Z] Confirm"
                            : "[Start/B] Resume   [A] Confirm";
-    int hw = MeasureText(hint, 10);
-    DrawText(hint, (LUMPER_VIRTUAL_WIDTH - hw) / 2, py + ph - 14, 10, (Color){ 135, 160, 190, 255 });
+    int hw = assets_measure_text(gs->assets, hint, 9);
+    assets_draw_text(gs->assets, hint, (LUMPER_VIRTUAL_WIDTH - hw) / 2, py + ph - 14, 9, (Color){ 135, 160, 190, 255 });
 }

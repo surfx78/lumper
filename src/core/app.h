@@ -6,6 +6,7 @@
 #include "core/game_state.h"
 #include "input/input.h"
 #include "render/renderer.h"
+#include "render/shaders.h"
 
 #include <stdbool.h>
 
@@ -13,6 +14,7 @@ typedef struct App {
     Renderer renderer;
     Assets assets;
     AudioSystem audio;
+    ShaderSystem shaders;
     InputState input;
     GameState game;
 

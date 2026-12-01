@@ -1,4 +1,5 @@
 #include "ui/scene_credits.h"
+#include "core/assets.h"
 #include "core/config.h"
 #include "core/game_state.h"
 
@@ -95,7 +96,6 @@ void scene_credits_render(const GameState *gs, const InputState *in) {
                            (Color){ 6, 10, 20, 255 },
                            (Color){ 14, 22, 38, 255 });
 
-    /* Subtle starfield */
     for (int i = 0; i < 36; ++i) {
         int sx = (i * 73 + 19) % LUMPER_VIRTUAL_WIDTH;
         int sy = ((i * 41) + (int)(c->elapsed * (8.0f + (float)(i % 3) * 6.0f))) % LUMPER_VIRTUAL_HEIGHT;
@@ -113,7 +113,7 @@ void scene_credits_render(const GameState *gs, const InputState *in) {
             continue;
         }
 
-        int font_size = (line->kind == CREDIT_TITLE) ? 20 : 10;
+        int font_size = (line->kind == CREDIT_TITLE) ? 18 : 10;
         Color col = WHITE;
         if (line->kind == CREDIT_TITLE) {
             col = (Color){ 56, 189, 248, 255 };
@@ -123,20 +123,19 @@ void scene_credits_render(const GameState *gs, const InputState *in) {
             col = (Color){ 210, 222, 238, 255 };
         }
 
-        int w = MeasureText(line->text, font_size);
-        DrawText(line->text, (LUMPER_VIRTUAL_WIDTH - w) / 2, (int)y, font_size, col);
+        int w = assets_measure_text(gs->assets, line->text, font_size);
+        assets_draw_text(gs->assets, line->text, (LUMPER_VIRTUAL_WIDTH - w) / 2, (int)y, font_size, col);
     }
 
-    /* Bottom Skip / Fast-Forward Bar */
     DrawRectangle(0, LUMPER_VIRTUAL_HEIGHT - 22, LUMPER_VIRTUAL_WIDTH, 22, (Color){ 6, 10, 18, 220 });
     DrawLine(0, LUMPER_VIRTUAL_HEIGHT - 22, LUMPER_VIRTUAL_WIDTH, LUMPER_VIRTUAL_HEIGHT - 22, (Color){ 42, 74, 112, 255 });
 
     const char *hint = (in->active_device == INPUT_DEVICE_KEYBOARD)
                            ? "Hold [Space/Down] Fast-Forward   [Esc] Return to Title"
                            : "Hold [A/Down] Fast-Forward   [B/Start] Return to Title";
-    DrawText(hint, 10, LUMPER_VIRTUAL_HEIGHT - 15, 10, LIGHTGRAY);
+    assets_draw_text(gs->assets, hint, 10, LUMPER_VIRTUAL_HEIGHT - 15, 9, LIGHTGRAY);
 
     if (c->fast_forward) {
-        DrawText("3.5x >>", LUMPER_VIRTUAL_WIDTH - 48, LUMPER_VIRTUAL_HEIGHT - 15, 10, GOLD);
+        assets_draw_text(gs->assets, "3.5x >>", LUMPER_VIRTUAL_WIDTH - 52, LUMPER_VIRTUAL_HEIGHT - 15, 9, GOLD);
     }
 }

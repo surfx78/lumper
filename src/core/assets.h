@@ -14,8 +14,14 @@ typedef enum TextureAssetId {
     TEX_VFX_EXPLOSION_SMALL,
     TEX_VFX_EXPLOSION_BIG,
     TEX_VFX_HIT_SPARKS,
+    TEX_VFX_BULLET_IMPACTS,
+    TEX_VFX_MUZZLE_FLASHES,
     TEX_VFX_CHARGE_RING_1,
     TEX_VFX_CHARGE_RING_2,
+    TEX_PROJ_BULLETS,
+    TEX_PROJ_RPG,
+    TEX_ENEMY_WASP,
+    TEX_ENEMY_SPIDER,
     TEX_TILES_STONE,
     TEX_TILES_ROCK,
     TEX_TILES_MARBLE,
@@ -31,8 +37,8 @@ typedef struct Assets {
     bool tex_loaded[TEX_COUNT];
     int tex_bottom_pad[TEX_COUNT];
 
-    Font font_ui;
-    Font font_title;
+    Font font_ui;    /* Kenney Mini Square (crisp small pixel UI) */
+    Font font_title; /* Kenney Future (bold sci-fi titles & banners) */
     bool font_ui_loaded;
     bool font_title_loaded;
 } Assets;
@@ -42,5 +48,9 @@ void assets_shutdown(Assets *a);
 bool assets_has_texture(const Assets *a, TextureAssetId id);
 Texture2D assets_get_texture(const Assets *a, TextureAssetId id);
 int assets_get_bottom_pad(const Assets *a, TextureAssetId id);
+
+/* Uses loaded Kenney fonts (mini_square / future) with automatic fallback */
+void assets_draw_text(const Assets *a, const char *text, int x, int y, int font_size, Color color);
+int assets_measure_text(const Assets *a, const char *text, int font_size);
 
 #endif /* LUMPER_ASSETS_H */
