@@ -110,7 +110,12 @@ static void spawn_enemy(EnemyPool *pool, EnemyKind kind, int tile_x, int tile_y,
     }
 }
 
-static void init_stage_boss(Boss *b, const Level *lvl) {
+void enemy_pool_spawn_pickup(EnemyPool *pool, float x, float y) {
+    if (!pool) return;
+    spawn_pickup(pool, x, y);
+}
+
+static void init_stage_boss(Boss *b, const Level *lvl, bool coop_mode) {
     memset(b, 0, sizeof(*b));
     b->state = BOSS_STATE_DORMANT;
     b->facing = -1;
@@ -163,6 +168,11 @@ static void init_stage_boss(Boss *b, const Level *lvl) {
             break;
     }
 
+    if (coop_mode && b->max_hp > 0) {
+        b->max_hp = (b->max_hp * 135 + 50) / 100;
+        b->hp = b->max_hp;
+    }
+
     b->home_x = b->body.x;
     b->home_y = b->body.y;
 }
@@ -171,9 +181,9 @@ void enemy_pool_init(EnemyPool *pool) {
     memset(pool, 0, sizeof(*pool));
 }
 
-void enemy_pool_populate_level(EnemyPool *pool, const Level *lvl) {
+void enemy_pool_populate_level(EnemyPool *pool, const Level *lvl, bool coop_mode) {
     enemy_pool_init(pool);
-    init_stage_boss(&pool->boss, lvl);
+    init_stage_boss(&pool->boss, lvl, coop_mode);
 
     switch (lvl->id) {
         case 1:

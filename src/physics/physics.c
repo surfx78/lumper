@@ -3,6 +3,7 @@
 #include <math.h>
 
 #define PHYS_EPS 0.01f
+#define PHYS_CONVEYOR_SPEED 58.0f
 
 void physics_move_and_collide(PhysicsBody *b, const Level *lvl, float dt) {
     const float ts = (float)lvl->tile_size;
@@ -12,8 +13,11 @@ void physics_move_and_collide(PhysicsBody *b, const Level *lvl, float dt) {
     b->on_wall_left = false;
     b->on_wall_right = false;
     b->on_oneway = false;
+    b->on_ice = false;
+    b->surface_vx = 0.0f;
     b->touching_hazard = false;
     b->touching_goal = false;
+    b->touching_checkpoint = false;
 
     /* --- 1. Horizontal Sweep --- */
     b->x += b->vx * dt;
@@ -82,6 +86,20 @@ void physics_move_and_collide(PhysicsBody *b, const Level *lvl, float dt) {
         }
     }
 
+    /* --- 2b. Ground Surface Modifiers (Conveyors & Cryo Ice) --- */
+    if (b->on_ground && !b->on_oneway) {
+        int mid_tx = (int)floorf((b->x + b->w * 0.5f) / ts);
+        int f_ty   = (int)floorf((b->y + b->h + 0.5f) / ts);
+        TileType ft = level_get_tile(lvl, mid_tx, f_ty);
+        if (ft == TILE_CONVEYOR_L) {
+            b->surface_vx = -PHYS_CONVEYOR_SPEED;
+        } else if (ft == TILE_CONVEYOR_R) {
+            b->surface_vx = PHYS_CONVEYOR_SPEED;
+        } else if (ft == TILE_ICE) {
+            b->on_ice = true;
+        }
+    }
+
     /* --- 3. Side Wall Probes (2.0px reach for reliable Mega Man X wall-slide & single-wall climb) --- */
     int w_top = (int)floorf((b->y + 3.0f) / ts);
     int w_bot = (int)floorf((b->y + b->h - 3.0f) / ts);
@@ -94,7 +112,7 @@ void physics_move_and_collide(PhysicsBody *b, const Level *lvl, float dt) {
         if (level_is_solid(lvl, probe_r, ty)) b->on_wall_right = true;
     }
 
-    /* --- 4. Overlap Probes (Hazards & Stage Exit Portal) --- */
+    /* --- 4. Overlap Probes (Hazards, Checkpoints & Stage Exit Portal) --- */
     int o_l = (int)floorf((b->x + 2.0f) / ts);
     int o_r = (int)floorf((b->x + b->w - 2.0f) / ts);
     int o_t = (int)floorf((b->y + 2.0f) / ts);
@@ -102,8 +120,13 @@ void physics_move_and_collide(PhysicsBody *b, const Level *lvl, float dt) {
 
     for (int ty = o_t; ty <= o_b; ++ty) {
         for (int tx = o_l; tx <= o_r; ++tx) {
-            if (level_is_hazard(lvl, tx, ty)) b->touching_hazard = true;
-            if (level_is_goal(lvl, tx, ty))   b->touching_goal = true;
+            if (level_is_hazard(lvl, tx, ty))     b->touching_hazard = true;
+            if (level_is_goal(lvl, tx, ty))       b->touching_goal = true;
+            if (level_is_checkpoint(lvl, tx, ty)) {
+                b->touching_checkpoint = true;
+                b->checkpoint_tx = tx;
+                b->checkpoint_ty = ty;
+            }
         }
     }
 }

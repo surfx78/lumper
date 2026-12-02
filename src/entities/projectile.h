@@ -9,9 +9,10 @@
 
 struct NetSession;
 
-#define MAX_PROJECTILES 80
-#define MAX_VFX_BURSTS  64
-#define MAX_POP_TEXTS   24
+#define MAX_PROJECTILES        80
+#define MAX_VFX_BURSTS         64
+#define MAX_POP_TEXTS          24
+#define MAX_BROKEN_TILE_EVENTS 8
 
 typedef enum ProjectileKind {
     PROJ_PLAYER_PELLET = 0,
@@ -67,10 +68,17 @@ typedef struct PopText {
     bool heavy;
 } PopText;
 
+typedef struct BrokenTileEvent {
+    int tx;
+    int ty;
+} BrokenTileEvent;
+
 typedef struct ProjectilePool {
     Projectile items[MAX_PROJECTILES];
     VfxBurst vfx[MAX_VFX_BURSTS];
     PopText popups[MAX_POP_TEXTS];
+    BrokenTileEvent broken_tiles[MAX_BROKEN_TILE_EVENTS];
+    int broken_tile_count;
     struct NetSession *net_broadcast;
 } ProjectilePool;
 
@@ -87,7 +95,7 @@ int projectile_count_by_owner(const ProjectilePool *pool, int owner_slot, bool p
 void vfx_spawn(ProjectilePool *pool, VfxKind kind, float x, float y, int facing);
 void pop_text_spawn(ProjectilePool *pool, const char *text, float x, float y, bool heavy);
 
-void projectile_pool_update(ProjectilePool *pool, const Level *lvl, float dt);
+void projectile_pool_update(ProjectilePool *pool, Level *lvl, float dt);
 void projectile_pool_update_fx_only(ProjectilePool *pool, float dt);
 void projectile_pool_render(const ProjectilePool *pool, const Assets *assets, Vector2 cam_pos);
 

@@ -18,8 +18,14 @@ typedef struct PhysicsBody {
     bool on_wall_left;
     bool on_wall_right;
     bool on_oneway;
+    bool on_ice;
+    float surface_vx;
+
     bool touching_hazard;
     bool touching_goal;
+    bool touching_checkpoint;
+    int checkpoint_tx;
+    int checkpoint_ty;
     bool drop_through_oneway;
 } PhysicsBody;
 

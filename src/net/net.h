@@ -25,6 +25,7 @@
 /* Snapshot world flags */
 #define NET_WFLAG_BOSS_LOCKED   (1u << 0)
 #define NET_WFLAG_BOSS_DEFEATED (1u << 1)
+#define NET_WFLAG_CHECKPOINT    (1u << 2)
 
 /* Snapshot screen sync states */
 #define NET_SCREEN_PLAYING      0u
@@ -73,7 +74,8 @@ typedef enum NetFxType {
     NET_FX_VFX,
     NET_FX_POPTEXT,
     NET_FX_HITFRAME,
-    NET_FX_SFX
+    NET_FX_SFX,
+    NET_FX_TILE_BREAK
 } NetFxType;
 
 typedef struct NetFxEvent {
@@ -247,6 +249,7 @@ void net_session_emit_hitframe(NetSession *s,
                                bool include_invert,
                                float hitstop_sec);
 void net_session_emit_sfx(NetSession *s, uint8_t sfx_id, float pitch, float volume);
+void net_session_emit_tile_break(NetSession *s, uint8_t tx, uint8_t ty);
 bool net_session_pop_fx_event(NetSession *s, NetFxEvent *out_ev);
 
 #endif /* LUMPER_NET_H */

@@ -179,8 +179,9 @@ static void update_transient_fx(ProjectilePool *pool, float dt) {
     }
 }
 
-void projectile_pool_update(ProjectilePool *pool, const Level *lvl, float dt) {
+void projectile_pool_update(ProjectilePool *pool, Level *lvl, float dt) {
     const float ts = (float)lvl->tile_size;
+    pool->broken_tile_count = 0;
 
     for (int i = 0; i < MAX_PROJECTILES; ++i) {
         Projectile *p = &pool->items[i];
@@ -202,8 +203,32 @@ void projectile_pool_update(ProjectilePool *pool, const Level *lvl, float dt) {
         int ty = (int)floorf(cy / ts);
         if (level_is_solid(lvl, tx, ty)) {
             int dir = (p->vx >= 0.0f) ? 1 : -1;
-            vfx_spawn(pool, (p->kind == PROJ_PLAYER_CHARGE2) ? VFX_EXPLOSION_SMALL : VFX_IMPACT, cx, cy, dir);
-            p->active = false;
+            if (level_is_cracked(lvl, tx, ty)) {
+                if (p->kind == PROJ_PLAYER_CHARGE1 || p->kind == PROJ_PLAYER_CHARGE2) {
+                    if (level_break_tile(lvl, tx, ty)) {
+                        float bx = ((float)tx + 0.5f) * ts;
+                        float by = ((float)ty + 0.5f) * ts;
+                        vfx_spawn(pool, VFX_EXPLOSION_SMALL, bx, by, dir);
+                        vfx_spawn(pool, VFX_SPARKS, bx, by, dir);
+                        pop_text_spawn(pool, "CRACK!", bx, (float)(ty * lvl->tile_size) - 6.0f,
+                                       (p->kind == PROJ_PLAYER_CHARGE2));
+                        if (pool->broken_tile_count < MAX_BROKEN_TILE_EVENTS) {
+                            pool->broken_tiles[pool->broken_tile_count].tx = tx;
+                            pool->broken_tiles[pool->broken_tile_count].ty = ty;
+                            pool->broken_tile_count++;
+                        }
+                    }
+                    if (p->kind != PROJ_PLAYER_CHARGE2) {
+                        p->active = false;
+                    }
+                } else {
+                    vfx_spawn(pool, VFX_SPARKS, cx, cy, -dir);
+                    p->active = false;
+                }
+            } else {
+                vfx_spawn(pool, (p->kind == PROJ_PLAYER_CHARGE2) ? VFX_EXPLOSION_SMALL : VFX_IMPACT, cx, cy, dir);
+                p->active = false;
+            }
         }
     }
 

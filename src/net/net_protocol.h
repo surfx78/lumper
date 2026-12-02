@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#define LUMPER_NET_PROTOCOL_VER  3u
+#define LUMPER_NET_PROTOCOL_VER  4u
 #define LUMPER_NET_MAX_PACKET    1400u
 #define LUMPER_NET_LEVEL_CREDITS 255u
 

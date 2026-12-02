@@ -303,6 +303,13 @@ static void parse_fx_event(NetSession *s, const uint8_t *data, size_t len) {
             fx_queue_push(s, &ev);
             break;
 
+        case NET_FX_TILE_BREAK:
+            if (len < 4) return;
+            ev.subtype = net_rd_u8(data, &off);
+            ev.flags   = net_rd_u8(data, &off);
+            fx_queue_push(s, &ev);
+            break;
+
         case NET_FX_NONE:
         default:
             break;
@@ -749,6 +756,21 @@ void net_session_emit_sfx(NetSession *s, uint8_t sfx_id, float pitch, float volu
     net_wr_f32(buf, &off, volume);
 
     if (net_transport_send(s->transport, NET_CH_UNRELIABLE, buf, off, false)) {
+        s->packets_sent++;
+    }
+}
+
+void net_session_emit_tile_break(NetSession *s, uint8_t tx, uint8_t ty) {
+    if (!can_host_emit_fx(s)) return;
+
+    uint8_t buf[8];
+    size_t off = 0;
+    net_wr_u8(buf, &off, (uint8_t)NET_PKT_FX_EVENT);
+    net_wr_u8(buf, &off, (uint8_t)NET_FX_TILE_BREAK);
+    net_wr_u8(buf, &off, tx);
+    net_wr_u8(buf, &off, ty);
+
+    if (net_transport_send(s->transport, NET_CH_RELIABLE, buf, off, true)) {
         s->packets_sent++;
     }
 }

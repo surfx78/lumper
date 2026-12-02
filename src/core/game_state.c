@@ -67,7 +67,7 @@ static void update_camera(GameState *gs, float dt) {
     gs->cam_pos.y += (target_y - gs->cam_pos.y) * smooth;
 }
 
-static void setup_current_level(GameState *gs) {
+static void setup_current_level(GameState *gs, bool use_checkpoint) {
     gs->world_tick = 0;
     gs->stage_time_sec = 0.0f;
     gs->screen_timer = 0.0f;
@@ -86,9 +86,27 @@ static void setup_current_level(GameState *gs) {
     projectile_pool_set_net_broadcast(
         &gs->projectiles,
         (gs->session_mode == SESSION_ONLINE_HOST) ? gs->net : NULL);
-    enemy_pool_populate_level(&gs->enemies, &gs->level);
-    player_init(&gs->players[0], 0, gs->level.spawn_p1);
-    player_init(&gs->players[1], 1, gs->level.spawn_p2);
+    enemy_pool_populate_level(&gs->enemies, &gs->level, game_state_is_online(gs));
+
+    Vector2 sp1 = gs->level.spawn_p1;
+    Vector2 sp2 = gs->level.spawn_p2;
+    if (use_checkpoint && gs->checkpoint_reached && gs->checkpoint_level == gs->current_level) {
+        gs->level.checkpoint_active = true;
+        gs->level.checkpoint_pos = gs->checkpoint_pos;
+        sp1 = gs->checkpoint_pos;
+        sp2 = gs->checkpoint_pos;
+        int tx_r = (int)floorf((sp1.x + 16.0f) / (float)gs->level.tile_size);
+        int ty_c = (int)floorf((sp1.y + 8.0f) / (float)gs->level.tile_size);
+        if (!level_is_solid(&gs->level, tx_r, ty_c)) {
+            sp2.x += 14.0f;
+        }
+    } else {
+        gs->checkpoint_reached = false;
+        gs->checkpoint_level = gs->current_level;
+    }
+
+    player_init(&gs->players[0], 0, sp1);
+    player_init(&gs->players[1], 1, sp2);
     snap_camera_to_local_player(gs);
 }
 
@@ -110,7 +128,7 @@ void game_state_init(GameState *gs,
     lobby_init(&gs->lobby);
     menu_pause_init(&gs->pause_menu);
     scene_credits_init(&gs->credits);
-    setup_current_level(gs);
+    setup_current_level(gs, false);
 }
 
 bool game_state_is_online(const GameState *gs) {
@@ -138,6 +156,9 @@ void game_state_enter_screen(GameState *gs, GameScreen next_screen) {
     if (next_screen == SCREEN_START_MENU || next_screen == SCREEN_LOBBY) {
         gs->net_banner_timer = 0.0f;
         gs->net_banner_text[0] = '\0';
+        gs->checkpoint_reached = false;
+    } else if (next_screen == SCREEN_LEVEL_CLEAR) {
+        gs->checkpoint_reached = false;
     }
     if (gs->shaders) {
         shaders_reset(gs->shaders);
@@ -154,12 +175,12 @@ void game_state_start_campaign(GameState *gs, GameSessionMode mode, int level_id
     gs->sim_paused = false;
     gs->net_banner_timer = 0.0f;
     gs->net_banner_text[0] = '\0';
-    setup_current_level(gs);
+    setup_current_level(gs, false);
     gs->screen = SCREEN_PLAYING;
 }
 
 void game_state_restart_level(GameState *gs) {
-    setup_current_level(gs);
+    setup_current_level(gs, false);
     if (gs->session_mode == SESSION_ONLINE_HOST && gs->net) {
         net_session_host_launch_game(gs->net, gs->current_level);
     }
@@ -288,8 +309,9 @@ static void host_broadcast_world_snap(GameState *gs, uint8_t screen_state) {
     snap.screen_state   = screen_state;
 
     uint8_t wf = 0u;
-    if (gs->level.boss_door_locked) wf |= NET_WFLAG_BOSS_LOCKED;
-    if (gs->level.boss_defeated)    wf |= NET_WFLAG_BOSS_DEFEATED;
+    if (gs->level.boss_door_locked)  wf |= NET_WFLAG_BOSS_LOCKED;
+    if (gs->level.boss_defeated)     wf |= NET_WFLAG_BOSS_DEFEATED;
+    if (gs->level.checkpoint_active) wf |= NET_WFLAG_CHECKPOINT;
     snap.world_flags = wf;
 
     player_pack_net_snap(&gs->players[0], &snap.players[0]);
@@ -373,6 +395,10 @@ static void client_drain_fx_events(GameState *gs, const InputState *in, Renderer
                 }
                 break;
 
+            case NET_FX_TILE_BREAK:
+                level_break_tile(&gs->level, (int)ev.subtype, (int)ev.flags);
+                break;
+
             case NET_FX_NONE:
             default:
                 break;
@@ -385,16 +411,20 @@ static void client_apply_world_snap(GameState *gs, const NetWorldSnap *snap, Ren
     if ((int)snap->level_id >= 1 && (int)snap->level_id <= LUMPER_TOTAL_LEVELS &&
         (int)snap->level_id != gs->current_level) {
         gs->current_level = (int)snap->level_id;
-        setup_current_level(gs);
+        setup_current_level(gs, false);
     }
 
     gs->world_tick     = (uint64_t)snap->tick;
     gs->stage_time_sec = snap->stage_time_sec;
-    gs->level.boss_door_locked = (snap->world_flags & NET_WFLAG_BOSS_LOCKED) != 0;
-    gs->level.boss_defeated    = (snap->world_flags & NET_WFLAG_BOSS_DEFEATED) != 0;
+    gs->level.boss_door_locked  = (snap->world_flags & NET_WFLAG_BOSS_LOCKED) != 0;
+    gs->level.boss_defeated     = (snap->world_flags & NET_WFLAG_BOSS_DEFEATED) != 0;
+    gs->level.checkpoint_active = (snap->world_flags & NET_WFLAG_CHECKPOINT) != 0;
 
     player_apply_net_snap(&gs->players[0], &snap->players[0], NULL);
     player_apply_net_snap(&gs->players[1], &snap->players[1], NULL);
+    if (snap->tick <= 5u && fabsf(gs->players[1].body.x - gs->cam_pos.x) > 360.0f) {
+        snap_camera_to_local_player(gs);
+    }
     enemy_pool_apply_net_snap(&gs->enemies, snap, NULL);
 
     for (int i = 0; i < MAX_PROJECTILES; ++i) {
@@ -579,7 +609,43 @@ static void update_playing(GameState *gs, const InputState *in, Renderer *render
                       gs->audio, NULL, !gs->players[1].dead, dt);
     }
 
+    /* Phase 7A: Activate Mid-Stage Checkpoint when either living hunter touches C tile */
+    if (!gs->level.checkpoint_active) {
+        for (int i = 0; i < active_players; ++i) {
+            if (!gs->players[i].dead && gs->players[i].body.touching_checkpoint) {
+                float cpx = (float)(gs->players[i].body.checkpoint_tx * gs->level.tile_size);
+                float cpy = (float)((gs->players[i].body.checkpoint_ty + 1) * gs->level.tile_size) - 20.0f;
+                if (cpy < 16.0f) cpy = 16.0f;
+                gs->level.checkpoint_active = true;
+                gs->level.checkpoint_pos = (Vector2){ cpx, cpy };
+                gs->checkpoint_reached = true;
+                gs->checkpoint_level = gs->current_level;
+                gs->checkpoint_pos = gs->level.checkpoint_pos;
+                vfx_spawn(&gs->projectiles, VFX_SPARKS, cpx + 8.0f, cpy + 10.0f, 1);
+                pop_text_spawn(&gs->projectiles, "CHECKPOINT!", cpx + 8.0f, cpy - 10.0f, true);
+                audio_play_sfx(gs->audio, SFX_PICKUP);
+                audio_play_sfx_pitch(gs->audio, SFX_CHARGE_READY, 1.18f, 0.72f);
+                break;
+            }
+        }
+    }
+
     projectile_pool_update(&gs->projectiles, &gs->level, dt);
+
+    /* Phase 7A: Spawn hidden Energy Packs & sync broken Cracked Blocks to Client */
+    for (int i = 0; i < gs->projectiles.broken_tile_count; ++i) {
+        int btx = gs->projectiles.broken_tiles[i].tx;
+        int bty = gs->projectiles.broken_tiles[i].ty;
+        float bx = ((float)btx + 0.5f) * (float)gs->level.tile_size;
+        float by = ((float)bty + 0.5f) * (float)gs->level.tile_size;
+        enemy_pool_spawn_pickup(&gs->enemies, bx, by);
+        audio_play_sfx_pitch(gs->audio, SFX_EXPLOSION_SMALL, 1.12f, 0.82f);
+        renderer_add_shake(renderer, 1.8f, 0.08f);
+        if (gs->session_mode == SESSION_ONLINE_HOST && gs->net) {
+            net_session_emit_tile_break(gs->net, (uint8_t)btx, (uint8_t)bty);
+        }
+    }
+
     enemy_pool_update(&gs->enemies, &gs->level, gs->players, active_players,
                       &gs->projectiles, gs->audio, renderer, gs->shaders,
                       in, gs->cam_pos, online, dt);
@@ -762,7 +828,10 @@ static void update_game_over(GameState *gs, const InputState *in, Renderer *rend
                 if (gs->session_mode == SESSION_ONLINE_HOST && gs->net) {
                     net_session_host_launch_game(gs->net, gs->current_level);
                 }
-                game_state_start_campaign(gs, gs->session_mode, gs->current_level);
+                gs->pause_menu_open = false;
+                gs->sim_paused = false;
+                setup_current_level(gs, true);
+                gs->screen = SCREEN_PLAYING;
             } else {
                 game_state_enter_screen(gs, SCREEN_START_MENU);
             }

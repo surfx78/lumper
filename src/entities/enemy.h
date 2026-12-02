@@ -103,7 +103,8 @@ typedef struct EnemyPool {
 } EnemyPool;
 
 void enemy_pool_init(EnemyPool *pool);
-void enemy_pool_populate_level(EnemyPool *pool, const Level *lvl);
+void enemy_pool_populate_level(EnemyPool *pool, const Level *lvl, bool coop_mode);
+void enemy_pool_spawn_pickup(EnemyPool *pool, float x, float y);
 
 void enemy_pool_update(EnemyPool *pool,
                        Level *lvl,

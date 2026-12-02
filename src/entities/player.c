@@ -12,6 +12,8 @@
 #define P_DASH_JUMP_SPEED    222.0f
 #define P_GROUND_ACCEL       1650.0f
 #define P_GROUND_DECEL       1850.0f
+#define P_ICE_ACCEL          380.0f
+#define P_ICE_DECEL          190.0f
 #define P_AIR_ACCEL          1550.0f
 #define P_AIR_DECEL          420.0f
 
@@ -469,7 +471,7 @@ void player_update(Player *p,
 
     if (p->is_dashing) {
         p->dash_timer -= dt;
-        p->body.vx = (float)p->dash_dir * P_DASH_SPEED;
+        p->body.vx = (float)p->dash_dir * P_DASH_SPEED + (p->body.on_ground ? p->body.surface_vx * 0.5f : 0.0f);
         if (p->is_air_dashing) {
             p->body.vy = 0.0f;
         }
@@ -538,10 +540,17 @@ void player_update(Player *p,
     if (!p->is_dashing && p->hurt_lock_timer <= 0.0f) {
         if (p->wall_jump_lock_timer <= 0.0f) {
             float max_spd = (p->dash_jumping && !p->body.on_ground) ? P_DASH_JUMP_SPEED : P_RUN_SPEED;
-            float target_vx = move_x * max_spd;
-            float accel = p->body.on_ground
-                              ? ((move_x != 0.0f) ? P_GROUND_ACCEL : P_GROUND_DECEL)
-                              : ((move_x != 0.0f) ? P_AIR_ACCEL    : P_AIR_DECEL);
+            float target_vx = move_x * max_spd + (p->body.on_ground ? p->body.surface_vx : 0.0f);
+            float accel;
+            if (p->body.on_ground) {
+                if (p->body.on_ice) {
+                    accel = (move_x != 0.0f) ? P_ICE_ACCEL : P_ICE_DECEL;
+                } else {
+                    accel = (move_x != 0.0f) ? P_GROUND_ACCEL : P_GROUND_DECEL;
+                }
+            } else {
+                accel = (move_x != 0.0f) ? P_AIR_ACCEL : P_AIR_DECEL;
+            }
             p->body.vx = approach(p->body.vx, target_vx, accel * dt);
         }
     }

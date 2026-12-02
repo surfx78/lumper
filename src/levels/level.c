@@ -12,6 +12,11 @@ static uint8_t char_to_tile(char ch) {
         case '=': return (uint8_t)TILE_ONEWAY;
         case '^': return (uint8_t)TILE_HAZARD;
         case 'G': return (uint8_t)TILE_GOAL;
+        case '<': return (uint8_t)TILE_CONVEYOR_L;
+        case '>': return (uint8_t)TILE_CONVEYOR_R;
+        case 'I': return (uint8_t)TILE_ICE;
+        case 'X': return (uint8_t)TILE_CRACKED;
+        case 'C': return (uint8_t)TILE_CHECKPOINT;
         default:  return (uint8_t)TILE_EMPTY;
     }
 }
@@ -74,7 +79,7 @@ bool level_load(Level *lvl, int level_id) {
 
     const cJSON *j_name = cJSON_GetObjectItemCaseSensitive(root, "name");
     if (cJSON_IsString(j_name) && j_name->valuestring) {
-        strncpy(lvl->name, j_name->valuestring, sizeof(lvl->name) - 1);
+        snprintf(lvl->name, sizeof(lvl->name), "%s", j_name->valuestring);
     } else {
         snprintf(lvl->name, sizeof(lvl->name), "STAGE 0%d", level_id);
     }
@@ -124,7 +129,14 @@ bool level_load(Level *lvl, int level_id) {
             const char *s = j_row->valuestring;
             size_t len = strlen(s);
             for (int x = 0; x < lvl->width && (size_t)x < len; ++x) {
-                lvl->tiles[y][x] = char_to_tile(s[x]);
+                uint8_t tile = char_to_tile(s[x]);
+                lvl->tiles[y][x] = tile;
+                if (tile == (uint8_t)TILE_CHECKPOINT) {
+                    lvl->has_checkpoint = true;
+                    float cpy = (float)((y + 1) * lvl->tile_size) - 20.0f;
+                    if (cpy < 16.0f) cpy = 16.0f;
+                    lvl->checkpoint_pos = (Vector2){ (float)(x * lvl->tile_size), cpy };
+                }
             }
         }
     }
@@ -137,10 +149,7 @@ TileType level_get_tile(const Level *lvl, int tx, int ty) {
     if (tx < 0 || tx >= lvl->width) {
         return TILE_SOLID;
     }
-    if (ty < 0) {
-        return TILE_EMPTY;
-    }
-    if (ty >= lvl->height) {
+    if (ty < 0 || ty >= lvl->height) {
         return TILE_EMPTY;
     }
     /* Locked Boss Shutter seals the entire column so players & bosses stay inside */
@@ -152,7 +161,12 @@ TileType level_get_tile(const Level *lvl, int tx, int ty) {
 
 bool level_is_solid(const Level *lvl, int tx, int ty) {
     TileType t = level_get_tile(lvl, tx, ty);
-    return (t == TILE_SOLID || t == TILE_SOLID_ACCENT);
+    return (t == TILE_SOLID ||
+            t == TILE_SOLID_ACCENT ||
+            t == TILE_CONVEYOR_L ||
+            t == TILE_CONVEYOR_R ||
+            t == TILE_ICE ||
+            t == TILE_CRACKED);
 }
 
 bool level_is_oneway(const Level *lvl, int tx, int ty) {
@@ -164,11 +178,30 @@ bool level_is_hazard(const Level *lvl, int tx, int ty) {
 }
 
 bool level_is_goal(const Level *lvl, int tx, int ty) {
-    /* Exit Teleport Portal only activates once the Stage Boss is defeated! */
+    /* Exit Teleport Portal only activates once the Stage Boss is defeated */
     if (lvl->boss_door_x > 0 && !lvl->boss_defeated) {
         return false;
     }
     return level_get_tile(lvl, tx, ty) == TILE_GOAL;
+}
+
+bool level_is_cracked(const Level *lvl, int tx, int ty) {
+    return level_get_tile(lvl, tx, ty) == TILE_CRACKED;
+}
+
+bool level_is_checkpoint(const Level *lvl, int tx, int ty) {
+    return level_get_tile(lvl, tx, ty) == TILE_CHECKPOINT;
+}
+
+bool level_break_tile(Level *lvl, int tx, int ty) {
+    if (!lvl || tx < 0 || tx >= lvl->width || ty < 0 || ty >= lvl->height) {
+        return false;
+    }
+    if ((TileType)lvl->tiles[ty][tx] != TILE_CRACKED) {
+        return false;
+    }
+    lvl->tiles[ty][tx] = (uint8_t)TILE_EMPTY;
+    return true;
 }
 
 float level_pixel_width(const Level *lvl) {
@@ -287,6 +320,55 @@ void level_render(const Level *lvl, const Assets *assets, Vector2 cam_pos, float
                 if (!solid_up)    DrawRectangle(ix, iy, ts, 2, accent_col);
                 if (!solid_left)  DrawLine(ix, iy, ix, iy + ts - 1, Fade(accent_col, 0.55f));
                 if (!solid_right) DrawLine(ix + ts - 1, iy, ix + ts - 1, iy + ts - 1, Fade(accent_col, 0.55f));
+            } else if (t == TILE_CONVEYOR_L || t == TILE_CONVEYOR_R) {
+                int dir = (t == TILE_CONVEYOR_R) ? 1 : -1;
+                DrawRectangle(ix, iy, ts, ts, (Color){ 36, 40, 48, 255 });
+                DrawRectangle(ix, iy, ts, 5, (Color){ 58, 64, 76, 255 });
+                DrawRectangle(ix, iy, ts, 1, (Color){ 255, 178, 62, 255 });
+                DrawRectangleLines(ix, iy, ts, ts, (Color){ 90, 96, 110, 255 });
+
+                int shift = ((int)(time_sec * 36.0f)) % 8;
+                if (dir < 0) shift = 7 - shift;
+                for (int k = -1; k <= 2; ++k) {
+                    int cx = ix + k * 8 + shift;
+                    if (cx >= ix + 1 && cx <= ix + ts - 2) {
+                        DrawLine(cx, iy + 2, cx - dir * 2, iy + 4, GOLD);
+                        DrawLine(cx, iy + 2, cx - dir * 2, iy + 1, GOLD);
+                    }
+                }
+                DrawCircle(ix + 4, iy + 11, 2.0f, (Color){ 130, 140, 155, 255 });
+                DrawCircle(ix + ts - 4, iy + 11, 2.0f, (Color){ 130, 140, 155, 255 });
+            } else if (t == TILE_ICE) {
+                DrawRectangle(ix, iy, ts, ts, (Color){ 95, 205, 238, 235 });
+                DrawRectangle(ix, iy, ts, 3, (Color){ 215, 250, 255, 255 });
+                DrawLine(ix + 2, iy + 11, ix + 8, iy + 5, Fade(WHITE, 0.72f));
+                DrawLine(ix + 8, iy + 13, ix + 14, iy + 7, Fade(WHITE, 0.55f));
+                DrawRectangleLines(ix, iy, ts, ts, (Color){ 155, 240, 255, 255 });
+            } else if (t == TILE_CRACKED) {
+                float pulse = 0.55f + 0.45f * sinf(time_sec * 6.0f + (float)tx);
+                DrawRectangle(ix, iy, ts, ts, (Color){ 54, 44, 48, 255 });
+                DrawRectangleLines(ix, iy, ts, ts, (Color){ 135, 112, 92, 255 });
+                Color crack = Fade((Color){ 255, 200, 72, 255 }, pulse);
+                DrawLine(ix + 2, iy + 3, ix + 8, iy + 8, crack);
+                DrawLine(ix + 8, iy + 8, ix + 13, iy + 5, crack);
+                DrawLine(ix + 8, iy + 8, ix + 5, iy + 14, crack);
+                DrawLine(ix + 8, iy + 8, ix + 13, iy + 13, crack);
+                DrawPixel(ix + 8, iy + 8, WHITE);
+            } else if (t == TILE_CHECKPOINT) {
+                float pulse = 0.5f + 0.5f * sinf(time_sec * 7.0f);
+                Color col = lvl->checkpoint_active
+                                ? (Color){ 72, 255, 190, 255 }
+                                : (Color){ 180, 145, 70, 255 };
+                /* Pedestal & holographic beacon pole */
+                DrawRectangle(ix + 2, iy + ts - 4, ts - 4, 4, (Color){ 46, 58, 76, 255 });
+                DrawRectangle(ix + 7, iy - 12, 2, ts + 8, (Color){ 120, 145, 175, 255 });
+                DrawCircle(ix + 8, iy - 12, 4.0f + (lvl->checkpoint_active ? pulse * 1.5f : 0.0f),
+                           Fade(col, lvl->checkpoint_active ? (0.55f + 0.45f * pulse) : 0.65f));
+                DrawCircle(ix + 8, iy - 12, 2.0f, lvl->checkpoint_active ? WHITE : col);
+                if (lvl->checkpoint_active) {
+                    DrawLine(ix + 8, iy - 12, ix + 8, iy + ts - 4, Fade(col, 0.6f));
+                    assets_draw_text(assets, "CP", ix + 2, iy - 24, 8, col);
+                }
             } else if (t == TILE_ONEWAY) {
                 DrawRectangle(ix, iy, ts, 5, (Color){ 36, 52, 74, 240 });
                 DrawRectangle(ix, iy, ts, 2, (Color){ 110, 235, 255, 255 });
@@ -313,7 +395,6 @@ void level_render(const Level *lvl, const Assets *assets, Vector2 cam_pos, float
                     DrawRectangleLines(ix + 1, iy, ts - 2, ts, (Color){ 90, 255, 210, 255 });
                     DrawLine(ix + ts / 2, iy, ix + ts / 2, iy + ts, Fade(WHITE, 0.4f + 0.5f * pulse));
                 } else {
-                    /* Sealed exit portal until Boss is defeated */
                     DrawRectangle(ix + 2, iy, ts - 4, ts, (Color){ 42, 18, 26, 175 });
                     DrawRectangleLines(ix + 1, iy, ts - 2, ts, (Color){ 165, 50, 68, 210 });
                 }
@@ -331,7 +412,6 @@ void level_render(const Level *lvl, const Assets *assets, Vector2 cam_pos, float
             float pulse = 0.5f + 0.5f * sinf(time_sec * 8.0f);
 
             if (lvl->boss_door_locked) {
-                /* Sealed Crimson Blast Shutter */
                 DrawRectangle(dx, top_y, ts, door_h, (Color){ 44, 16, 26, 245 });
                 DrawRectangleLines(dx, top_y, ts, door_h, (Color){ 255, 72, 95, 255 });
                 for (int sy = top_y + 8; sy < bot_y - 8; sy += 16) {
@@ -339,7 +419,6 @@ void level_render(const Level *lvl, const Assets *assets, Vector2 cam_pos, float
                 }
                 DrawLine(dx + ts - 1, top_y, dx + ts - 1, bot_y, GOLD);
             } else {
-                /* Open Boss Gate Threshold */
                 Color gate_col = lvl->boss_defeated ? (Color){ 80, 255, 180, 255 } : (Color){ 255, 180, 60, 255 };
                 DrawRectangle(dx + 6, top_y, 4, door_h, Fade(gate_col, 0.14f + 0.10f * pulse));
                 DrawRectangle(dx, top_y, ts, 10, (Color){ 32, 42, 60, 255 });

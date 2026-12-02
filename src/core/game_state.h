@@ -60,6 +60,11 @@ typedef struct GameState {
     float net_banner_timer;
     char net_banner_text[96];
 
+    /* Phase 7A: Mid-Stage Checkpoint Persistence across Retries */
+    bool checkpoint_reached;
+    int checkpoint_level;
+    Vector2 checkpoint_pos;
+
     /* Non-owning handles to engine subsystems */
     const Assets *assets;
     const AudioSystem *audio;
