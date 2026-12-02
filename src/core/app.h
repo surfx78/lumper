@@ -5,6 +5,7 @@
 #include "core/assets.h"
 #include "core/game_state.h"
 #include "input/input.h"
+#include "net/net.h"
 #include "render/renderer.h"
 #include "render/shaders.h"
 
@@ -15,6 +16,7 @@ typedef struct App {
     Assets assets;
     AudioSystem audio;
     ShaderSystem shaders;
+    NetSession net;
     InputState input;
     GameState game;
 

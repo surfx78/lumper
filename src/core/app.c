@@ -21,11 +21,14 @@ bool app_init(App *app) {
         return false;
     }
 
+    net_session_global_init();
+    net_session_init(&app->net);
+
     assets_init(&app->assets);
     audio_init(&app->audio);
     shaders_init(&app->shaders);
     input_init(&app->input);
-    game_state_init(&app->game, &app->assets, &app->audio, &app->shaders);
+    game_state_init(&app->game, &app->assets, &app->audio, &app->shaders, &app->net);
 
     app->running = true;
     return true;
@@ -49,6 +52,9 @@ void app_run(App *app) {
 
         app->accumulator += (double)frame_dt;
         while (app->accumulator >= (double)LUMPER_FIXED_DT) {
+            /* Poll ENet every tick regardless of Pause Menu or hit-stop */
+            net_session_update(&app->net);
+
             input_step_tick(&app->input);
             game_state_update(&app->game, &app->input, &app->renderer, LUMPER_FIXED_DT);
             if (app->game.quit_requested) {
@@ -62,7 +68,6 @@ void app_run(App *app) {
             break;
         }
 
-        /* Never allow camera shake to bleed into menus or Game Over */
         if (app->game.screen != SCREEN_PLAYING) {
             renderer_reset_shake(&app->renderer);
         }
@@ -77,6 +82,8 @@ void app_run(App *app) {
 }
 
 void app_shutdown(App *app) {
+    net_session_disconnect(&app->net);
+    net_session_global_shutdown();
     shaders_shutdown(&app->shaders);
     audio_shutdown(&app->audio);
     assets_shutdown(&app->assets);

@@ -32,7 +32,6 @@ static bool rects_overlap(float ax, float ay, float aw, float ah,
     return (ax < bx + bw) && (ax + aw > bx) && (ay < by + bh) && (ay + ah > by);
 }
 
-/* Safe helper: draws only verified non-empty, non-flash frames from assets_get_anim() */
 static void draw_scanned_sprite(const Assets *assets, TextureAssetId tid,
                                 float anim_time, float fps, bool freeze_first,
                                 int facing, Rectangle dst, Color tint) {
@@ -51,6 +50,17 @@ static void draw_scanned_sprite(const Assets *assets, TextureAssetId tid,
         fh
     };
     DrawTexturePro(tex, src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, tint);
+}
+
+static void apply_enemy_dimensions(Enemy *e, EnemyKind kind) {
+    switch (kind) {
+        case ENEMY_WASP:   e->body.w = 14.0f; e->body.h = 12.0f; break;
+        case ENEMY_HORNET: e->body.w = 18.0f; e->body.h = 16.0f; break;
+        case ENEMY_SCARAB: e->body.w = 16.0f; e->body.h = 16.0f; break;
+        case ENEMY_ALIEN:  e->body.w = 16.0f; e->body.h = 22.0f; break;
+        case ENEMY_SPIDER:
+        default:           e->body.w = 16.0f; e->body.h = 16.0f; break;
+    }
 }
 
 static void spawn_pickup(EnemyPool *pool, float x, float y) {
@@ -85,33 +95,15 @@ static void spawn_enemy(EnemyPool *pool, EnemyKind kind, int tile_x, int tile_y,
             e->patrol_span = span_px;
             e->facing = -1;
             e->fire_timer = 1.6f + (float)(i % 3) * 0.45f;
+            apply_enemy_dimensions(e, kind);
 
             switch (kind) {
-                case ENEMY_WASP:
-                    e->body.w = 14.0f; e->body.h = 12.0f;
-                    e->hp = 1; e->max_hp = 1;
-                    break;
-                case ENEMY_HORNET:
-                    e->body.w = 18.0f; e->body.h = 16.0f;
-                    e->hp = 2; e->max_hp = 2;
-                    e->ai_timer = 1.2f;
-                    break;
-                case ENEMY_SCARAB:
-                    e->body.w = 16.0f; e->body.h = 16.0f;
-                    e->hp = 3; e->max_hp = 3;
-                    e->shielded = true;
-                    e->ai_timer = 1.4f;
-                    break;
-                case ENEMY_ALIEN:
-                    e->body.w = 16.0f; e->body.h = 22.0f;
-                    e->hp = 3; e->max_hp = 3;
-                    e->ai_timer = 0.9f;
-                    break;
+                case ENEMY_WASP:   e->hp = 1; e->max_hp = 1; break;
+                case ENEMY_HORNET: e->hp = 2; e->max_hp = 2; e->ai_timer = 1.2f; break;
+                case ENEMY_SCARAB: e->hp = 3; e->max_hp = 3; e->shielded = true; e->ai_timer = 1.4f; break;
+                case ENEMY_ALIEN:  e->hp = 3; e->max_hp = 3; e->ai_timer = 0.9f; break;
                 case ENEMY_SPIDER:
-                default:
-                    e->body.w = 16.0f; e->body.h = 16.0f;
-                    e->hp = 3; e->max_hp = 3;
-                    break;
+                default:           e->hp = 3; e->max_hp = 3; break;
             }
             return;
         }
@@ -131,8 +123,7 @@ static void init_stage_boss(Boss *b, const Level *lvl) {
         case 1:
             b->type = BOSS_ARACHNID;
             snprintf(b->name, sizeof(b->name), "AEGIS ARACHNID");
-            b->body.w = 42.0f;
-            b->body.h = 38.0f;
+            b->body.w = 42.0f; b->body.h = 38.0f;
             b->hp = 44; b->max_hp = 44;
             b->body.x = 87.0f * 16.0f;
             b->body.y = floor_y - b->body.h;
@@ -140,8 +131,7 @@ static void init_stage_boss(Boss *b, const Level *lvl) {
         case 2:
             b->type = BOSS_FURNACE;
             snprintf(b->name, sizeof(b->name), "FURNACE SCARAB");
-            b->body.w = 44.0f;
-            b->body.h = 38.0f;
+            b->body.w = 44.0f; b->body.h = 38.0f;
             b->hp = 50; b->max_hp = 50;
             b->body.x = 87.0f * 16.0f;
             b->body.y = floor_y - b->body.h;
@@ -149,8 +139,7 @@ static void init_stage_boss(Boss *b, const Level *lvl) {
         case 3:
             b->type = BOSS_SENTINEL;
             snprintf(b->name, sizeof(b->name), "CRYO SENTINEL");
-            b->body.w = 28.0f;
-            b->body.h = 40.0f;
+            b->body.w = 28.0f; b->body.h = 40.0f;
             b->hp = 54; b->max_hp = 54;
             b->body.x = 88.0f * 16.0f;
             b->body.y = floor_y - b->body.h;
@@ -158,8 +147,7 @@ static void init_stage_boss(Boss *b, const Level *lvl) {
         case 4:
             b->type = BOSS_DRILL_TITAN;
             snprintf(b->name, sizeof(b->name), "BORE TITAN MK-IV");
-            b->body.w = 92.0f;
-            b->body.h = 116.0f;
+            b->body.w = 92.0f; b->body.h = 116.0f;
             b->hp = 64; b->max_hp = 64;
             b->body.x = 88.0f * 16.0f;
             b->body.y = floor_y - b->body.h;
@@ -168,8 +156,7 @@ static void init_stage_boss(Boss *b, const Level *lvl) {
         default:
             b->type = BOSS_OVERLORD;
             snprintf(b->name, sizeof(b->name), "CENTIPEDE OVERLORD");
-            b->body.w = 52.0f;
-            b->body.h = 46.0f;
+            b->body.w = 52.0f; b->body.h = 46.0f;
             b->hp = 76; b->max_hp = 76;
             b->body.x = 86.0f * 16.0f;
             b->body.y = 118.0f;
@@ -235,7 +222,7 @@ void enemy_pool_populate_level(EnemyPool *pool, const Level *lvl) {
 static const Player *find_nearest_player(const Player players[LUMPER_MAX_PLAYERS],
                                          int active_players, float ex, float *out_dx) {
     const Player *best = &players[0];
-    float best_d = fabsf(players[0].body.x - ex);
+    float best_d = players[0].dead ? 99999.0f : fabsf(players[0].body.x - ex);
     for (int p = 1; p < active_players; ++p) {
         if (players[p].dead) continue;
         float d = fabsf(players[p].body.x - ex);
@@ -280,9 +267,19 @@ static void update_boss(Boss *b,
         b->hit_flash_timer -= dt;
     }
 
+    /* Either living Co-op player crossing the Boss Door triggers the fight */
     if (b->state == BOSS_STATE_DORMANT) {
         float trigger_x = (float)((lvl->boss_door_x + 2) * LUMPER_TILE_SIZE);
-        if (!players[0].dead && players[0].body.x >= trigger_x) {
+        bool triggered = false;
+        int trigger_idx = 0;
+        for (int p = 0; p < active_players; ++p) {
+            if (!players[p].dead && players[p].body.x >= trigger_x) {
+                triggered = true;
+                trigger_idx = p;
+                break;
+            }
+        }
+        if (triggered) {
             b->state = BOSS_STATE_INTRO;
             b->state_timer = 1.45f;
             b->action_timer = 0.6f;
@@ -291,11 +288,14 @@ static void update_boss(Boss *b,
             renderer_add_shake(renderer, 2.5f, 0.18f);
             input_trigger_rumble(p1_in, 0.45f, 0.45f, 0.16f);
 
-            if (active_players > 1 && players[1].body.x < b->arena_min_x + 8.0f) {
-                players[1].body.x = b->arena_min_x + 14.0f;
-                players[1].body.y = players[0].body.y;
-                players[1].body.vx = 0.0f;
-                players[1].body.vy = 0.0f;
+            /* Pull the other teammate cleanly inside the Boss Chamber */
+            for (int p = 0; p < active_players; ++p) {
+                if (p != trigger_idx && !players[p].dead && players[p].body.x < b->arena_min_x + 8.0f) {
+                    players[p].body.x = b->arena_min_x + 14.0f;
+                    players[p].body.y = players[trigger_idx].body.y;
+                    players[p].body.vx = 0.0f;
+                    players[p].body.vy = 0.0f;
+                }
             }
         }
         return;
@@ -531,8 +531,8 @@ static void update_boss(Boss *b,
         if (rects_overlap(b->body.x + 4.0f, b->body.y + 4.0f, b->body.w - 8.0f, b->body.h - 8.0f,
                           pl->body.x, pl->body.y, pl->body.w, pl->body.h)) {
             float kdir = (pl->body.x < bcx) ? -1.0f : 1.0f;
-            player_apply_damage(pl, 4, kdir, audio, renderer, (p == 0) ? p1_in : NULL);
-            if (pl->dead) player_kill(pl, proj, audio, renderer, (p == 0) ? p1_in : NULL);
+            player_apply_damage(pl, 4, kdir, audio, (p == 0) ? renderer : NULL, (p == 0) ? p1_in : NULL);
+            if (pl->dead) player_kill(pl, proj, audio, (p == 0) ? renderer : NULL, (p == 0) ? p1_in : NULL);
         }
     }
 
@@ -621,8 +621,8 @@ void enemy_pool_update(EnemyPool *pool,
             if (rects_overlap(pr->x, pr->y, pr->w, pr->h,
                               pl->body.x, pl->body.y, pl->body.w, pl->body.h)) {
                 float kdir = (pr->vx >= 0.0f) ? 1.0f : -1.0f;
-                player_apply_damage(pl, pr->damage, kdir, audio, renderer, (p == 0) ? p1_in : NULL);
-                if (pl->dead) player_kill(pl, proj, audio, renderer, (p == 0) ? p1_in : NULL);
+                player_apply_damage(pl, pr->damage, kdir, audio, (p == 0) ? renderer : NULL, (p == 0) ? p1_in : NULL);
+                if (pl->dead) player_kill(pl, proj, audio, (p == 0) ? renderer : NULL, (p == 0) ? p1_in : NULL);
                 vfx_spawn(proj, VFX_IMPACT, pr->x, pr->y, (int)kdir);
                 pr->active = false;
                 break;
@@ -762,8 +762,8 @@ void enemy_pool_update(EnemyPool *pool,
             if (rects_overlap(e->body.x, e->body.y, e->body.w, e->body.h,
                               pl->body.x, pl->body.y, pl->body.w, pl->body.h)) {
                 float kdir = (pl->body.x < e->body.x) ? -1.0f : 1.0f;
-                player_apply_damage(pl, 3, kdir, audio, renderer, (p == 0) ? p1_in : NULL);
-                if (pl->dead) player_kill(pl, proj, audio, renderer, (p == 0) ? p1_in : NULL);
+                player_apply_damage(pl, 3, kdir, audio, (p == 0) ? renderer : NULL, (p == 0) ? p1_in : NULL);
+                if (pl->dead) player_kill(pl, proj, audio, (p == 0) ? renderer : NULL, (p == 0) ? p1_in : NULL);
             }
         }
 
@@ -843,6 +843,145 @@ void enemy_pool_update(EnemyPool *pool,
 
     update_boss(&pool->boss, lvl, players, active_players, proj,
                 audio, renderer, shaders, p1_in, cam_pos, online_mode, dt);
+}
+
+void enemy_pool_pack_net_snap(const EnemyPool *pool, NetWorldSnap *snap) {
+    /* Pack Boss */
+    const Boss *b = &pool->boss;
+    snap->boss.type         = (uint8_t)b->type;
+    snap->boss.state        = (uint8_t)b->state;
+    snap->boss.hp           = (uint16_t)(b->hp < 0 ? 0 : b->hp);
+    snap->boss.max_hp       = (uint16_t)(b->max_hp < 1 ? 1 : b->max_hp);
+    snap->boss.x            = b->body.x;
+    snap->boss.y            = b->body.y;
+    snap->boss.pattern_step = (uint8_t)b->pattern_step;
+    snap->boss.state_timer  = b->state_timer;
+
+    uint8_t bf = 0u;
+    if (b->facing > 0)           bf |= NET_EFLAG_FACING_RIGHT;
+    if (b->shielded)             bf |= NET_EFLAG_SHIELDED;
+    if (b->hit_flash_timer > 0.0f) bf |= NET_EFLAG_HIT_FLASH;
+    if (b->body.on_ground)       bf |= NET_EFLAG_ON_GROUND;
+    snap->boss.flags = bf;
+
+    /* Pack Active Enemies */
+    uint8_t ec = 0;
+    for (int i = 0; i < MAX_ENEMIES && ec < NET_MAX_SNAP_ENEMIES; ++i) {
+        const Enemy *e = &pool->items[i];
+        if (!e->active) continue;
+        NetEnemySnap *ne = &snap->enemies[ec++];
+        ne->index  = (uint8_t)i;
+        ne->kind   = (uint8_t)e->kind;
+        ne->hp     = (uint8_t)(e->hp < 0 ? 0 : (e->hp > 255 ? 255 : e->hp));
+        ne->max_hp = (uint8_t)(e->max_hp < 1 ? 1 : (e->max_hp > 255 ? 255 : e->max_hp));
+        ne->x      = e->body.x;
+        ne->y      = e->body.y;
+
+        uint8_t ef = 0u;
+        if (e->facing > 0)             ef |= NET_EFLAG_FACING_RIGHT;
+        if (e->shielded)               ef |= NET_EFLAG_SHIELDED;
+        if (e->hit_flash_timer > 0.0f) ef |= NET_EFLAG_HIT_FLASH;
+        if (e->body.on_ground)         ef |= NET_EFLAG_ON_GROUND;
+        ne->flags = ef;
+    }
+    snap->enemy_count = ec;
+
+    /* Pack Active Energy Pickups */
+    uint8_t pc = 0;
+    for (int i = 0; i < MAX_PICKUPS && pc < NET_MAX_SNAP_PICKUPS; ++i) {
+        const EnergyPickup *pk = &pool->pickups[i];
+        if (!pk->active) continue;
+        NetPickupSnap *np = &snap->pickups[pc++];
+        np->x = pk->body.x;
+        np->y = pk->body.y;
+        float lf = pk->life * 20.0f;
+        if (lf < 0.0f) lf = 0.0f;
+        if (lf > 255.0f) lf = 255.0f;
+        np->life_u8 = (uint8_t)lf;
+    }
+    snap->pickup_count = pc;
+}
+
+void enemy_pool_apply_net_snap(EnemyPool *pool, const NetWorldSnap *snap, const AudioSystem *audio) {
+    /* Apply Boss */
+    Boss *b = &pool->boss;
+    BossPhase prev_bstate = b->state;
+    b->type         = (BossType)snap->boss.type;
+    b->state        = (BossPhase)snap->boss.state;
+    b->hp           = (int)snap->boss.hp;
+    b->max_hp       = (int)snap->boss.max_hp;
+    b->body.x       = snap->boss.x;
+    b->body.y       = snap->boss.y;
+    b->facing       = (snap->boss.flags & NET_EFLAG_FACING_RIGHT) ? 1 : -1;
+    b->shielded     = (snap->boss.flags & NET_EFLAG_SHIELDED) != 0;
+    b->hit_flash_timer = (snap->boss.flags & NET_EFLAG_HIT_FLASH) ? 0.08f : 0.0f;
+    b->body.on_ground  = (snap->boss.flags & NET_EFLAG_ON_GROUND) != 0;
+    b->pattern_step = (int)snap->boss.pattern_step;
+    b->state_timer  = snap->boss.state_timer;
+
+    if (prev_bstate == BOSS_STATE_DORMANT && b->state == BOSS_STATE_INTRO) {
+        audio_play_sfx(audio, SFX_BOSS_DOOR);
+    } else if (prev_bstate != BOSS_STATE_DEFEATED && b->state == BOSS_STATE_DEFEATED) {
+        audio_play_sfx(audio, SFX_STAGE_CLEAR);
+    }
+
+    /* Apply Enemies (preserve slot index so animation clock doesn't jitter) */
+    bool seen[MAX_ENEMIES];
+    memset(seen, 0, sizeof(seen));
+    for (uint8_t i = 0; i < snap->enemy_count; ++i) {
+        const NetEnemySnap *ne = &snap->enemies[i];
+        if (ne->index >= MAX_ENEMIES) continue;
+        Enemy *e = &pool->items[ne->index];
+        seen[ne->index] = true;
+        if (!e->active) {
+            memset(e, 0, sizeof(*e));
+            e->active = true;
+        }
+        e->kind = (EnemyKind)ne->kind;
+        apply_enemy_dimensions(e, e->kind);
+        e->hp = (int)ne->hp;
+        e->max_hp = (int)ne->max_hp;
+        e->body.x = ne->x;
+        e->body.y = ne->y;
+        e->facing = (ne->flags & NET_EFLAG_FACING_RIGHT) ? 1 : -1;
+        e->shielded = (ne->flags & NET_EFLAG_SHIELDED) != 0;
+        e->hit_flash_timer = (ne->flags & NET_EFLAG_HIT_FLASH) ? 0.08f : 0.0f;
+        e->body.on_ground = (ne->flags & NET_EFLAG_ON_GROUND) != 0;
+    }
+    for (int i = 0; i < MAX_ENEMIES; ++i) {
+        if (!seen[i]) {
+            pool->items[i].active = false;
+        }
+    }
+
+    /* Apply Pickups */
+    for (int i = 0; i < MAX_PICKUPS; ++i) {
+        if (i < (int)snap->pickup_count) {
+            EnergyPickup *pk = &pool->pickups[i];
+            pk->active = true;
+            pk->body.x = snap->pickups[i].x;
+            pk->body.y = snap->pickups[i].y;
+            pk->body.w = 12.0f;
+            pk->body.h = 12.0f;
+            pk->life = (float)snap->pickups[i].life_u8 / 20.0f;
+        } else {
+            pool->pickups[i].active = false;
+        }
+    }
+}
+
+void enemy_pool_update_client_visuals(EnemyPool *pool, float dt) {
+    pool->boss.anim_time += dt;
+    for (int i = 0; i < MAX_ENEMIES; ++i) {
+        if (pool->items[i].active) {
+            pool->items[i].anim_time += dt;
+        }
+    }
+    for (int i = 0; i < MAX_PICKUPS; ++i) {
+        if (pool->pickups[i].active) {
+            pool->pickups[i].anim_time += dt;
+        }
+    }
 }
 
 static void render_boss(const Boss *b, const Assets *assets, Vector2 cam_pos) {

@@ -3,6 +3,7 @@
 #include "core/assets.h"
 #include "core/config.h"
 #include "core/game_state.h"
+#include "net/net.h"
 
 #include <math.h>
 #include <raylib.h>
@@ -17,6 +18,14 @@ static const char *k_start_items[START_ITEM_COUNT] = {
     "ONLINE CO-OP (2P)",
     "CREDITS",
     "QUIT"
+};
+
+static const char *k_stage_short_names[LUMPER_TOTAL_LEVELS] = {
+    "01 OUTPOST",
+    "02 FOUNDRY",
+    "03 CRYO-LAB",
+    "04 BORE DRILL",
+    "05 CITADEL"
 };
 
 static const uint8_t k_ip_presets[3][4] = {
@@ -109,6 +118,7 @@ void menu_start_update(GameState *gs, const InputState *in, float dt) {
                 break;
             case 1:
                 lobby_init(&gs->lobby);
+                net_session_disconnect(gs->net);
                 game_state_enter_screen(gs, SCREEN_LOBBY);
                 break;
             case 2:
@@ -193,9 +203,7 @@ void lobby_init(LobbyState *lobby) {
     lobby->ip_octets[2] = 0;
     lobby->ip_octets[3] = 1;
     lobby->port = LUMPER_NET_DEFAULT_PORT;
-    lobby->p2_ready = true;
-    snprintf(lobby->status_msg, sizeof(lobby->status_msg),
-             "Lobby ready (ENet live sync activates in Phase 6)");
+    lobby->start_level = 1;
 }
 
 void lobby_format_ip(const LobbyState *lobby, char *out_buf, size_t out_size) {
@@ -208,7 +216,24 @@ void lobby_format_ip(const LobbyState *lobby, char *out_buf, size_t out_size) {
 
 void lobby_update(GameState *gs, const InputState *in, float dt) {
     LobbyState *lobby = &gs->lobby;
+    NetSession *net = gs->net;
     lobby->anim_time += dt;
+
+    /* Client automatically deploys the instant Host sends NET_PKT_START_GAME */
+    int launch_level = 1;
+    if (net && net->role == NET_ROLE_CLIENT && net_session_consume_start_game(net, &launch_level)) {
+        audio_play_sfx(gs->audio, SFX_UI_CONFIRM);
+        input_trigger_rumble(in, 0.35f, 0.55f, 0.08f);
+        game_state_start_campaign(gs, SESSION_ONLINE_CLIENT, launch_level);
+        return;
+    }
+
+    /* Keep Client's displayed stage synced with Host's live selection */
+    if (net && net->role == NET_ROLE_CLIENT && net->handshake_complete) {
+        lobby->start_level = net->lobby_level;
+    }
+
+    bool link_active = net_session_is_active(net);
 
     if (lobby->editing_ip) {
         if (input_is_pressed(in, INPUT_LEFT)) {
@@ -246,14 +271,17 @@ void lobby_update(GameState *gs, const InputState *in, float dt) {
         if (input_is_pressed(in, INPUT_CONFIRM) || input_is_pressed(in, INPUT_CANCEL)) {
             lobby->editing_ip = false;
             audio_play_sfx(gs->audio, SFX_UI_CONFIRM);
-            snprintf(lobby->status_msg, sizeof(lobby->status_msg), "Target IP updated.");
         }
         return;
     }
 
     if (input_is_pressed(in, INPUT_CANCEL)) {
         audio_play_sfx(gs->audio, SFX_UI_CANCEL);
-        game_state_enter_screen(gs, SCREEN_START_MENU);
+        if (link_active) {
+            net_session_disconnect(net);
+        } else {
+            game_state_enter_screen(gs, SCREEN_START_MENU);
+        }
         return;
     }
 
@@ -268,68 +296,101 @@ void lobby_update(GameState *gs, const InputState *in, float dt) {
     bool confirm = input_is_pressed(in, INPUT_CONFIRM);
 
     switch (lobby->selected_row) {
-        case 0:
-            if (left || right || confirm) {
+        case 0: /* SESSION ROLE (locked while ENet socket is active) */
+            if (!link_active && (left || right || confirm)) {
                 lobby->role = (lobby->role == LOBBY_ROLE_HOST) ? LOBBY_ROLE_CLIENT : LOBBY_ROLE_HOST;
                 audio_play_sfx(gs->audio, SFX_UI_MOVE);
-                snprintf(lobby->status_msg, sizeof(lobby->status_msg),
-                         lobby->role == LOBBY_ROLE_HOST
-                             ? "Hosting on UDP port %u (up to 2 players)"
-                             : "Client mode: set Host IP then deploy",
-                         (unsigned int)lobby->port);
+            } else if (link_active && confirm) {
+                audio_play_sfx(gs->audio, SFX_UI_ERROR);
             }
             break;
 
-        case 1:
-            if (confirm) {
-                lobby->editing_ip = true;
-                audio_play_sfx(gs->audio, SFX_UI_CONFIRM);
-                snprintf(lobby->status_msg, sizeof(lobby->status_msg),
-                         "Octet Edit: L/R Pick | U/D +/-1 | Dash +10 | Spec Preset");
-            } else if (left || right) {
-                lobby->preset_index = (lobby->preset_index + (right ? 1 : 2)) % 3;
-                for (int i = 0; i < 4; ++i) {
-                    lobby->ip_octets[i] = k_ip_presets[lobby->preset_index][i];
+        case 1: /* HOST IP */
+            if (!link_active) {
+                if (confirm) {
+                    lobby->editing_ip = true;
+                    audio_play_sfx(gs->audio, SFX_UI_CONFIRM);
+                } else if (left || right) {
+                    lobby->preset_index = (lobby->preset_index + (right ? 1 : 2)) % 3;
+                    for (int i = 0; i < 4; ++i) {
+                        lobby->ip_octets[i] = k_ip_presets[lobby->preset_index][i];
+                    }
+                    audio_play_sfx(gs->audio, SFX_UI_MOVE);
                 }
+            }
+            break;
+
+        case 2: /* UDP PORT */
+            if (!link_active) {
+                if (left && lobby->port > 1024) {
+                    lobby->port--;
+                    audio_play_sfx(gs->audio, SFX_UI_MOVE);
+                } else if (right && lobby->port < 65000) {
+                    lobby->port++;
+                    audio_play_sfx(gs->audio, SFX_UI_MOVE);
+                } else if (input_is_pressed(in, INPUT_DASH) && lobby->port <= 64990) {
+                    lobby->port = (uint16_t)(lobby->port + 10);
+                    audio_play_sfx(gs->audio, SFX_UI_MOVE);
+                }
+            }
+            break;
+
+        case 3: /* START STAGE (Host picks 1..5; syncs live to Client) */
+            if (lobby->role == LOBBY_ROLE_HOST && (left || right || confirm)) {
+                if (left) {
+                    lobby->start_level = (lobby->start_level == 1) ? LUMPER_TOTAL_LEVELS : (lobby->start_level - 1);
+                } else {
+                    lobby->start_level = (lobby->start_level % LUMPER_TOTAL_LEVELS) + 1;
+                }
+                if (net) net_session_set_level(net, lobby->start_level);
                 audio_play_sfx(gs->audio, SFX_UI_MOVE);
             }
             break;
 
-        case 2:
-            if (left && lobby->port > 1024) {
-                lobby->port--;
-                audio_play_sfx(gs->audio, SFX_UI_MOVE);
-            } else if (right && lobby->port < 65000) {
-                lobby->port++;
-                audio_play_sfx(gs->audio, SFX_UI_MOVE);
-            } else if (input_is_pressed(in, INPUT_DASH) && lobby->port <= 64990) {
-                lobby->port = (uint16_t)(lobby->port + 10);
-                audio_play_sfx(gs->audio, SFX_UI_MOVE);
+        case 4: /* PRIMARY ACTION: HOST / CONNECT / DEPLOY / READY */
+            if (confirm && net) {
+                if (!link_active) {
+                    if (lobby->role == LOBBY_ROLE_HOST) {
+                        if (net_session_start_host(net, lobby->port)) {
+                            net_session_set_level(net, lobby->start_level);
+                            audio_play_sfx(gs->audio, SFX_UI_CONFIRM);
+                        } else {
+                            audio_play_sfx(gs->audio, SFX_UI_ERROR);
+                        }
+                    } else {
+                        char ip_str[32];
+                        lobby_format_ip(lobby, ip_str, sizeof(ip_str));
+                        if (net_session_start_client(net, ip_str, lobby->port)) {
+                            audio_play_sfx(gs->audio, SFX_UI_CONFIRM);
+                        } else {
+                            audio_play_sfx(gs->audio, SFX_UI_ERROR);
+                        }
+                    }
+                } else if (net->role == NET_ROLE_HOST && net->handshake_complete && net->remote_ready) {
+                    if (net_session_host_launch_game(net, lobby->start_level)) {
+                        audio_play_sfx(gs->audio, SFX_UI_CONFIRM);
+                        input_trigger_rumble(in, 0.35f, 0.55f, 0.08f);
+                        game_state_start_campaign(gs, SESSION_ONLINE_HOST, lobby->start_level);
+                    } else {
+                        audio_play_sfx(gs->audio, SFX_UI_ERROR);
+                    }
+                } else if (net->role == NET_ROLE_CLIENT && net->handshake_complete) {
+                    net_session_set_ready(net, !net->local_ready);
+                    audio_play_sfx(gs->audio, SFX_UI_CONFIRM);
+                } else {
+                    audio_play_sfx(gs->audio, SFX_UI_ERROR);
+                }
             }
             break;
 
-        case 3:
-            if (left || right || confirm) {
-                lobby->p2_ready = !lobby->p2_ready;
-                audio_play_sfx(gs->audio, SFX_UI_MOVE);
-            }
-            break;
-
-        case 4:
-            if (confirm) {
-                audio_play_sfx(gs->audio, SFX_UI_CONFIRM);
-                input_trigger_rumble(in, 0.35f, 0.55f, 0.08f);
-                GameSessionMode mode = (lobby->role == LOBBY_ROLE_HOST)
-                                           ? SESSION_ONLINE_HOST
-                                           : SESSION_ONLINE_CLIENT;
-                game_state_start_campaign(gs, mode, 1);
-            }
-            break;
-
-        case 5:
+        case 5: /* DISCONNECT or BACK TO TITLE */
             if (confirm) {
                 audio_play_sfx(gs->audio, SFX_UI_CANCEL);
-                game_state_enter_screen(gs, SCREEN_START_MENU);
+                if (link_active) {
+                    net_session_disconnect(net);
+                } else {
+                    game_state_enter_screen(gs, SCREEN_START_MENU);
+                }
             }
             break;
 
@@ -340,13 +401,23 @@ void lobby_update(GameState *gs, const InputState *in, float dt) {
 
 void lobby_render(const GameState *gs, const InputState *in) {
     const LobbyState *lobby = &gs->lobby;
+    const NetSession *net = gs->net;
     draw_cyber_backdrop(lobby->anim_time);
 
+    bool link_active = net_session_is_active(net);
+    bool connected = (net && net->handshake_complete && net->peer_connected);
     Color accent = (Color){ 56, 189, 248, 255 };
 
     DrawRectangle(0, 0, LUMPER_VIRTUAL_WIDTH, 32, (Color){ 8, 14, 26, 235 });
     DrawLine(0, 32, LUMPER_VIRTUAL_WIDTH, 32, accent);
-    assets_draw_text(gs->assets, "ONLINE CO-OP LOBBY // 2-PLAYER ENET SESSION", 12, 10, 10, accent);
+    assets_draw_text(gs->assets, "ONLINE CO-OP LOBBY // LIVE 2P ENET", 12, 10, 10, accent);
+
+    if (connected) {
+        char ping_buf[40];
+        snprintf(ping_buf, sizeof(ping_buf), "LINK OK // %ums", (unsigned int)net->rtt_ms);
+        int pw = assets_measure_text(gs->assets, ping_buf, 9);
+        assets_draw_text(gs->assets, ping_buf, LUMPER_VIRTUAL_WIDTH - pw - 10, 11, 9, GREEN);
+    }
 
     int lx = 14, ly = 42, lw = 278, lh = 166;
     DrawRectangle(lx, ly, lw, lh, (Color){ 10, 16, 28, 230 });
@@ -355,18 +426,44 @@ void lobby_render(const GameState *gs, const InputState *in) {
     char ip_str[32];
     lobby_format_ip(lobby, ip_str, sizeof(ip_str));
 
+    const char *action_label = "START HOSTING";
+    Color action_col = (Color){ 80, 255, 180, 255 };
+    if (!link_active) {
+        action_label = (lobby->role == LOBBY_ROLE_HOST) ? "START HOSTING" : "CONNECT TO HOST";
+    } else if (net->role == NET_ROLE_HOST) {
+        if (connected && net->remote_ready) {
+            action_label = "DEPLOY CO-OP MISSION";
+            action_col = GOLD;
+        } else if (connected) {
+            action_label = "WAITING FOR P2 READY...";
+            action_col = LIGHTGRAY;
+        } else {
+            action_label = "WAITING FOR P2 TO JOIN...";
+            action_col = SKYBLUE;
+        }
+    } else {
+        if (connected) {
+            action_label = net->local_ready ? "STATUS: READY (TOGGLE)" : "STATUS: NOT READY (TOGGLE)";
+            action_col = net->local_ready ? GREEN : GOLD;
+        } else {
+            action_label = "CONNECTING TO HOST...";
+            action_col = SKYBLUE;
+        }
+    }
+
     const char *labels[LOBBY_ROW_COUNT] = {
         "SESSION ROLE",
         "HOST IP",
         "UDP PORT",
-        "P2 SIM SLOT",
-        "DEPLOY CO-OP MISSION",
-        "BACK TO TITLE"
+        "START STAGE",
+        action_label,
+        link_active ? "DISCONNECT" : "BACK TO TITLE"
     };
 
     for (int i = 0; i < LOBBY_ROW_COUNT; ++i) {
         int ry = ly + 10 + i * 25;
         bool sel = (i == lobby->selected_row);
+        bool locked = (link_active && i <= 2);
 
         if (sel) {
             Color bg = (i == 1 && lobby->editing_ip)
@@ -377,7 +474,7 @@ void lobby_render(const GameState *gs, const InputState *in) {
             DrawRectangleLines(lx + 6, ry - 3, lw - 12, 20, bd);
         }
 
-        Color lbl_col = sel ? WHITE : (Color){ 155, 175, 200, 255 };
+        Color lbl_col = (i == 4) ? action_col : (locked ? GRAY : (sel ? WHITE : (Color){ 155, 175, 200, 255 }));
         assets_draw_text(gs->assets, labels[i], lx + 14, ry + 2, 9, lbl_col);
 
         char val[64];
@@ -387,7 +484,7 @@ void lobby_render(const GameState *gs, const InputState *in) {
         if (i == 0) {
             snprintf(val, sizeof(val), "< %s >",
                      lobby->role == LOBBY_ROLE_HOST ? "HOST (P1)" : "CLIENT (P2)");
-            val_col = (lobby->role == LOBBY_ROLE_HOST) ? SKYBLUE : (Color){ 255, 110, 110, 255 };
+            val_col = locked ? GRAY : ((lobby->role == LOBBY_ROLE_HOST) ? SKYBLUE : (Color){ 255, 110, 110, 255 });
         } else if (i == 1) {
             if (lobby->editing_ip) {
                 int ox = lx + 132;
@@ -410,14 +507,17 @@ void lobby_render(const GameState *gs, const InputState *in) {
                 }
             } else {
                 snprintf(val, sizeof(val), "%s", ip_str);
-                val_col = WHITE;
+                val_col = locked ? GRAY : WHITE;
             }
         } else if (i == 2) {
             snprintf(val, sizeof(val), "< %u >", (unsigned int)lobby->port);
-            val_col = WHITE;
+            val_col = locked ? GRAY : WHITE;
         } else if (i == 3) {
-            snprintf(val, sizeof(val), "%s", lobby->p2_ready ? "CONNECTED & READY" : "WAITING...");
-            val_col = lobby->p2_ready ? GREEN : GRAY;
+            int st = lobby->start_level;
+            if (st < 1 || st > LUMPER_TOTAL_LEVELS) st = 1;
+            snprintf(val, sizeof(val), lobby->role == LOBBY_ROLE_HOST ? "< %s >" : "%s",
+                     k_stage_short_names[st - 1]);
+            val_col = (lobby->role == LOBBY_ROLE_HOST) ? GOLD : SKYBLUE;
         }
 
         if (val[0] != '\0') {
@@ -425,46 +525,58 @@ void lobby_render(const GameState *gs, const InputState *in) {
         }
     }
 
+    /* Right Panel: Live 2-Player Squad Cards */
     int rx = 302, ry = 42, rw = 164, rh = 166;
     DrawRectangle(rx, ry, rw, rh, (Color){ 10, 16, 28, 230 });
     DrawRectangleLines(rx, ry, rw, rh, (Color){ 58, 96, 138, 255 });
-    assets_draw_text(gs->assets, "SQUAD (MAX 2)", rx + 10, ry + 8, 9, accent);
+    assets_draw_text(gs->assets, "SQUAD (2P ENET)", rx + 10, ry + 8, 9, accent);
 
     bool has_astro = assets_has_texture(gs->assets, TEX_PLAYER_IDLE);
     Texture2D astro = has_astro ? assets_get_texture(gs->assets, TEX_PLAYER_IDLE) : (Texture2D){ 0 };
     int frame = ((int)(lobby->anim_time * 7.0f)) % 6;
     Rectangle src = { (float)(frame * 24), 0.0f, 24.0f, 24.0f };
 
+    bool p1_online = (lobby->role == LOBBY_ROLE_HOST) || connected;
+    bool p1_ready  = (lobby->role == LOBBY_ROLE_HOST) ? (net && net->local_ready) : (connected && net->remote_ready);
+    bool p2_online = (lobby->role == LOBBY_ROLE_CLIENT) || connected;
+    bool p2_ready  = (lobby->role == LOBBY_ROLE_CLIENT) ? (net && net->local_ready) : (connected && net->remote_ready);
+
+    /* P1 Card */
+    Color p1_bd = p1_online ? SKYBLUE : (Color){ 70, 80, 96, 255 };
     DrawRectangle(rx + 8, ry + 26, rw - 16, 56, (Color){ 16, 30, 50, 255 });
-    DrawRectangleLines(rx + 8, ry + 26, rw - 16, 56, SKYBLUE);
+    DrawRectangleLines(rx + 8, ry + 26, rw - 16, 56, p1_bd);
     if (has_astro) {
         DrawTexturePro(astro, src, (Rectangle){ (float)(rx + 12), (float)(ry + 36), 32.0f, 32.0f },
-                       (Vector2){ 0.0f, 0.0f }, 0.0f, (Color){ 95, 225, 255, 255 });
-    } else {
-        DrawRectangle(rx + 16, ry + 38, 18, 24, (Color){ 40, 180, 255, 255 });
+                       (Vector2){ 0.0f, 0.0f }, 0.0f, p1_online ? (Color){ 95, 225, 255, 255 } : DARKGRAY);
     }
     assets_draw_text(gs->assets, "P1 // HOST", rx + 46, ry + 34, 9, WHITE);
-    assets_draw_text(gs->assets, "CYAN HUNTER", rx + 46, ry + 48, 9, SKYBLUE);
-    assets_draw_text(gs->assets, "READY", rx + 46, ry + 64, 9, GREEN);
+    assets_draw_text(gs->assets, "CYAN HUNTER", rx + 46, ry + 48, 8, p1_bd);
+    assets_draw_text(gs->assets, p1_ready ? "READY" : (p1_online ? "IDLE" : "OFFLINE"),
+                     rx + 46, ry + 64, 9, p1_ready ? GREEN : GRAY);
 
-    Color p2_border = lobby->p2_ready ? (Color){ 255, 95, 110, 255 } : (Color){ 70, 80, 96, 255 };
+    /* P2 Card */
+    Color p2_bd = p2_online ? (Color){ 255, 95, 110, 255 } : (Color){ 70, 80, 96, 255 };
     DrawRectangle(rx + 8, ry + 92, rw - 16, 56, (Color){ 26, 18, 30, 255 });
-    DrawRectangleLines(rx + 8, ry + 92, rw - 16, 56, p2_border);
+    DrawRectangleLines(rx + 8, ry + 92, rw - 16, 56, p2_bd);
     if (has_astro) {
         DrawTexturePro(astro, src, (Rectangle){ (float)(rx + 12), (float)(ry + 102), 32.0f, 32.0f },
-                       (Vector2){ 0.0f, 0.0f }, 0.0f,
-                       lobby->p2_ready ? (Color){ 255, 115, 130, 255 } : DARKGRAY);
-    } else {
-        DrawRectangle(rx + 16, ry + 104, 18, 24, lobby->p2_ready ? (Color){ 240, 75, 95, 255 } : DARKGRAY);
+                       (Vector2){ 0.0f, 0.0f }, 0.0f, p2_online ? (Color){ 255, 115, 130, 255 } : DARKGRAY);
     }
     assets_draw_text(gs->assets, "P2 // CLIENT", rx + 46, ry + 100, 9, WHITE);
-    assets_draw_text(gs->assets, "CRIMSON HUNTER", rx + 46, ry + 114, 9, p2_border);
-    assets_draw_text(gs->assets, lobby->p2_ready ? "READY" : "OPEN SLOT", rx + 46, ry + 130, 9,
-                     lobby->p2_ready ? GREEN : GRAY);
+    assets_draw_text(gs->assets, "CRIMSON HUNTER", rx + 46, ry + 114, 8, p2_bd);
+    assets_draw_text(gs->assets, p2_ready ? "READY" : (p2_online ? "CONNECTED" : "WAITING..."),
+                     rx + 46, ry + 130, 9, p2_ready ? GREEN : (p2_online ? GOLD : GRAY));
 
+    /* Live ENet Status Strip */
     DrawRectangle(14, 214, LUMPER_VIRTUAL_WIDTH - 28, 22, (Color){ 12, 20, 34, 235 });
-    DrawRectangleLines(14, 214, LUMPER_VIRTUAL_WIDTH - 28, 22, (Color){ 50, 80, 115, 255 });
-    assets_draw_text(gs->assets, lobby->status_msg, 22, 220, 9, GOLD);
+    DrawRectangleLines(14, 214, LUMPER_VIRTUAL_WIDTH - 28, 22,
+                       (net && net->state == NET_STATE_ERROR) ? RED : (connected ? GREEN : (Color){ 50, 80, 115, 255 }));
+    const char *status = (net && net->status_text[0] != '\0') ? net->status_text : "Lobby ready.";
+    if (lobby->editing_ip) {
+        status = "IP Edit: L/R Pick Octet | U/D +/-1 | Dash +10 | Spec Preset";
+    }
+    assets_draw_text(gs->assets, status, 22, 220, 9,
+                     (net && net->state == NET_STATE_ERROR) ? (Color){ 255, 100, 110, 255 } : GOLD);
 
     DrawRectangle(0, LUMPER_VIRTUAL_HEIGHT - 24, LUMPER_VIRTUAL_WIDTH, 24, (Color){ 8, 12, 22, 235 });
     DrawLine(0, LUMPER_VIRTUAL_HEIGHT - 24, LUMPER_VIRTUAL_WIDTH, LUMPER_VIRTUAL_HEIGHT - 24, (Color){ 48, 86, 128, 255 });

@@ -6,6 +6,7 @@
 #include "entities/projectile.h"
 #include "input/input.h"
 #include "levels/level.h"
+#include "net/net.h"
 #include "physics/physics.h"
 #include "render/renderer.h"
 
@@ -133,6 +134,12 @@ void player_update(Player *p,
                    Renderer *renderer,
                    bool accept_input,
                    float dt);
+
+/* Client-side snapshot application & local trail/death visuals */
+void player_pack_net_snap(const Player *p, NetPlayerSnap *out);
+void player_apply_net_snap(Player *p, const NetPlayerSnap *snap, const AudioSystem *audio);
+void player_update_client_visuals(Player *p, float dt);
+
 void player_render(const Player *p, const Assets *assets, Vector2 cam_pos);
 
 #endif /* LUMPER_PLAYER_H */

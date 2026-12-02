@@ -83,7 +83,6 @@ static void spawn_death_orbs(Player *p) {
     float cx = p->body.x + p->body.w * 0.5f;
     float cy = p->body.y + p->body.h * 0.5f;
 
-    /* Classic Mega Man X dual-ring 16-orb radial plasma burst */
     for (int i = 0; i < PLAYER_DEATH_ORBS; ++i) {
         bool outer = (i < 8);
         int idx = i % 8;
@@ -124,7 +123,6 @@ void player_kill(Player *p, ProjectilePool *proj, const AudioSystem *audio,
         vfx_spawn(proj, VFX_EXPLOSION_BIG, p->body.x + p->body.w * 0.5f, p->body.y + p->body.h * 0.5f, p->facing);
     }
 
-    /* Reset any stacked shake first, then apply one clean controlled impact jolt */
     renderer_reset_shake(renderer);
     renderer_add_shake(renderer, 2.2f, 0.16f);
     audio_play_sfx(audio, SFX_EXPLOSION_BIG);
@@ -189,7 +187,7 @@ void player_apply_damage(Player *p,
         p->dead = true;
         p->body.vx = 0.0f;
         p->body.vy = 0.0f;
-        return; /* player_kill() launches the death animation & controlled VFX */
+        return;
     }
 
     p->invuln_timer = 1.15f;
@@ -246,7 +244,6 @@ void player_update(Player *p,
         }
     }
 
-    /* Player Death Animation Sequence (physics halted cleanly so hazards never loop) */
     if (p->dead) {
         if (!p->death_fx_started) {
             player_kill(p, proj, audio, renderer, in);
@@ -255,7 +252,6 @@ void player_update(Player *p,
         p->anim_timer += dt;
         p->anim = PANIM_DEATH;
 
-        /* Start radial plasma orbs right as the death sprite finishes disintegrating */
         if (p->death_timer >= 0.22f) {
             for (int i = 0; i < PLAYER_DEATH_ORBS; ++i) {
                 if (p->death_orbs[i].active) {
@@ -320,7 +316,6 @@ void player_update(Player *p,
         p->facing = (move_x > 0.0f) ? 1 : -1;
     }
 
-    /* --- Buster Tap-Fire & 2-Tier Hold-to-Charge --- */
     if (accept_input && in != NULL && proj != NULL && p->hurt_lock_timer <= 0.0f) {
         if (shoot_pressed && p->fire_cooldown <= 0.0f &&
             projectile_count_by_owner(proj, p->slot, true) < 3) {
@@ -357,7 +352,6 @@ void player_update(Player *p,
         if (p->charge_time > PLAYER_CHARGE_T2_SEC) p->charge_time = PLAYER_CHARGE_T2_SEC;
     }
 
-    /* --- Ground & Air Dash Initiation --- */
     if (dash_pressed && !p->is_dashing && p->dash_cooldown_timer <= 0.0f) {
         bool can_ground_dash = p->body.on_ground;
         bool can_air_dash = (!p->body.on_ground && p->air_dash_available);
@@ -391,7 +385,6 @@ void player_update(Player *p,
         }
     }
 
-    /* --- Active Dash Execution --- */
     if (p->is_dashing) {
         p->dash_timer -= dt;
         p->body.vx = (float)p->dash_dir * P_DASH_SPEED;
@@ -416,7 +409,6 @@ void player_update(Player *p,
         }
     }
 
-    /* --- Jump, Dash-Jump & Wall-Jump Resolution --- */
     if (p->jump_buffer_timer > 0.0f) {
         if (p->coyote_timer > 0.0f) {
             bool boosted = (p->is_dashing || dash_held);
@@ -548,7 +540,6 @@ void player_update(Player *p,
     if (p->body.y > level_pixel_height(lvl) + 32.0f) {
         player_apply_damage(p, 6, 0.0f, audio, renderer, in);
         if (p->dead) {
-            /* Clamp death position to bottom of visible screen so animation is visible */
             p->body.y = level_pixel_height(lvl) - 24.0f;
             player_kill(p, proj, audio, renderer, in);
             return;
@@ -576,6 +567,117 @@ void player_update(Player *p,
         p->anim = PANIM_RUN;
     } else {
         p->anim = PANIM_IDLE;
+    }
+}
+
+void player_pack_net_snap(const Player *p, NetPlayerSnap *out) {
+    memset(out, 0, sizeof(*out));
+    out->x = p->body.x;
+    out->y = p->body.y;
+    out->vx = p->body.vx;
+    out->vy = p->body.vy;
+    out->hp = (uint8_t)(p->hp < 0 ? 0 : (p->hp > 255 ? 255 : p->hp));
+    out->max_hp = (uint8_t)(p->max_hp < 1 ? 1 : (p->max_hp > 255 ? 255 : p->max_hp));
+    out->anim = (uint8_t)p->anim;
+    out->charge_tier = (uint8_t)p->charge_tier;
+
+    float cp = p->charge_time / PLAYER_CHARGE_T2_SEC;
+    if (cp < 0.0f) cp = 0.0f;
+    if (cp > 1.0f) cp = 1.0f;
+    out->charge_pct_u8 = (uint8_t)(cp * 255.0f);
+
+    uint8_t fl = 0u;
+    if (p->facing > 0)           fl |= NET_PFLAG_FACING_RIGHT;
+    if (p->dead)                 fl |= NET_PFLAG_DEAD;
+    if (p->air_dash_available)   fl |= NET_PFLAG_AIR_DASH;
+    if (p->wall_sliding)         fl |= NET_PFLAG_WALL_SLIDING;
+    if (p->wall_slide_dir > 0)   fl |= NET_PFLAG_WALL_DIR_R;
+    if (p->invuln_timer > 0.0f)  fl |= NET_PFLAG_INVULN;
+    if (p->hurt_lock_timer > 0.0f) fl |= NET_PFLAG_HURT;
+    if (p->is_dashing || p->dash_jumping) fl |= NET_PFLAG_DASHING;
+    out->flags = fl;
+    out->death_timer = p->death_timer;
+}
+
+void player_apply_net_snap(Player *p, const NetPlayerSnap *snap, const AudioSystem *audio) {
+    bool was_dead = p->dead;
+    int prev_hp = p->hp;
+    int prev_tier = p->charge_tier;
+
+    p->body.x = snap->x;
+    p->body.y = snap->y;
+    p->body.vx = snap->vx;
+    p->body.vy = snap->vy;
+    p->hp = (int)snap->hp;
+    p->max_hp = (int)snap->max_hp;
+    p->anim = (PlayerAnimState)snap->anim;
+    p->charge_tier = (int)snap->charge_tier;
+    p->charge_time = ((float)snap->charge_pct_u8 / 255.0f) * PLAYER_CHARGE_T2_SEC;
+
+    p->facing             = (snap->flags & NET_PFLAG_FACING_RIGHT) ? 1 : -1;
+    p->dead               = (snap->flags & NET_PFLAG_DEAD) != 0;
+    p->air_dash_available = (snap->flags & NET_PFLAG_AIR_DASH) != 0;
+    p->wall_sliding       = (snap->flags & NET_PFLAG_WALL_SLIDING) != 0;
+    p->wall_slide_dir     = (snap->flags & NET_PFLAG_WALL_DIR_R) ? 1 : -1;
+    p->is_dashing         = (snap->flags & NET_PFLAG_DASHING) != 0;
+    p->hurt_lock_timer    = (snap->flags & NET_PFLAG_HURT) ? 0.10f : 0.0f;
+
+    if (snap->flags & NET_PFLAG_INVULN) {
+        if (p->invuln_timer <= 0.0f) p->invuln_timer = 0.50f;
+    } else {
+        p->invuln_timer = 0.0f;
+    }
+
+    if (p->dead && !was_dead) {
+        p->death_fx_started = true;
+        p->death_timer = snap->death_timer;
+        spawn_death_orbs(p);
+        audio_play_sfx(audio, SFX_EXPLOSION_BIG);
+    } else if (!p->dead && was_dead) {
+        p->death_fx_started = false;
+        p->death_timer = 0.0f;
+    } else if (p->dead) {
+        p->death_timer = snap->death_timer;
+    }
+
+    /* Local client audio feedback for damage & charge ready */
+    if (!p->dead && p->hp < prev_hp) {
+        audio_play_sfx(audio, SFX_PLAYER_HURT);
+    }
+    if (p->slot == 1 && prev_tier < 2 && p->charge_tier == 2) {
+        audio_play_sfx_pitch(audio, SFX_CHARGE_READY, 1.05f, 0.72f);
+    }
+}
+
+void player_update_client_visuals(Player *p, float dt) {
+    p->anim_timer += dt;
+
+    if (p->invuln_timer > 0.0f) {
+        p->invuln_timer -= dt;
+    }
+
+    for (int i = 0; i < PLAYER_MAX_AFTERIMAGES; ++i) {
+        if (p->ghosts[i].active) {
+            p->ghosts[i].life -= dt;
+            if (p->ghosts[i].life <= 0.0f) p->ghosts[i].active = false;
+        }
+    }
+
+    if (!p->dead && p->is_dashing) {
+        p->ghost_spawn_timer -= dt;
+        if (p->ghost_spawn_timer <= 0.0f) {
+            spawn_ghost(p);
+            p->ghost_spawn_timer = 0.045f;
+        }
+    }
+
+    if (p->dead && p->death_timer >= 0.22f) {
+        for (int i = 0; i < PLAYER_DEATH_ORBS; ++i) {
+            if (p->death_orbs[i].active) {
+                p->death_orbs[i].x += p->death_orbs[i].vx * dt;
+                p->death_orbs[i].y += p->death_orbs[i].vy * dt;
+            }
+        }
     }
 }
 
@@ -694,12 +796,10 @@ void player_render(const Player *p, const Assets *assets, Vector2 cam_pos) {
         }
     }
 
-    /* Dedicated Player Death Animation (Astronaut_Death 4-frame + Mega Man X 16-orb burst) */
     if (p->dead) {
         float sx = p->body.x - cam_pos.x;
         float sy = p->body.y - cam_pos.y;
 
-        /* Phase A (0.0s - 0.48s): 4-frame Astronaut_Death.png collapse/disintegration */
         if (p->death_timer < 0.48f) {
             float dt_norm = p->death_timer / 0.48f;
             Color dcol = (((int)(p->death_timer * 20.0f)) % 2 == 0) ? WHITE : p->tint;
@@ -729,7 +829,6 @@ void player_render(const Player *p, const Assets *assets, Vector2 cam_pos) {
             }
         }
 
-        /* Phase B (0.22s - 1.15s): Mega Man X Expanding Radial Plasma Orbs */
         if (p->death_timer >= 0.22f) {
             float orb_t = (p->death_timer - 0.22f) / (PLAYER_DEATH_DURATION - 0.22f);
             if (orb_t > 1.0f) orb_t = 1.0f;

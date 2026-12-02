@@ -28,10 +28,9 @@ typedef struct LobbyState {
     uint8_t ip_octets[4];
     uint16_t port;
     int preset_index;
-    bool p2_ready;
+    int start_level;
     float anim_time;
     float nav_repeat_timer;
-    char status_msg[96];
 } LobbyState;
 
 void menu_start_init(StartMenuState *menu);

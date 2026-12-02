@@ -3,7 +3,7 @@
 
 /* Build & Window Defaults */
 #define LUMPER_GAME_TITLE        "LUMPER"
-#define LUMPER_VERSION_STR       "0.5.0-phase5"
+#define LUMPER_VERSION_STR       "0.6.1-phase6b"
 #define LUMPER_WINDOW_WIDTH      1280
 #define LUMPER_WINDOW_HEIGHT     720
 

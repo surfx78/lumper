@@ -35,10 +35,12 @@ static void draw_vertical_hp_bar(const Assets *assets, int x, int y,
 
 void hud_render(const GameState *gs, const InputState *in) {
     bool online = game_state_is_online(gs);
+    int local_slot = game_state_local_slot(gs);
     const Player *p1 = &gs->players[0];
+    const Player *p2 = &gs->players[1];
+    const Player *local_p = &gs->players[local_slot];
     const Boss *boss = &gs->enemies.boss;
 
-    /* Top Stage Banner */
     DrawRectangle(0, 0, LUMPER_VIRTUAL_WIDTH, 22, (Color){ 8, 14, 24, 215 });
     DrawLine(0, 22, LUMPER_VIRTUAL_WIDTH, 22, (Color){ 46, 98, 142, 255 });
 
@@ -57,47 +59,56 @@ void hud_render(const GameState *gs, const InputState *in) {
     assets_draw_text(gs->assets, clock_buf, (LUMPER_VIRTUAL_WIDTH - cw) / 2, 6, 10, GOLD);
 
     if (online) {
-        const char *badge = (gs->session_mode == SESSION_ONLINE_HOST) ? "ONLINE HOST" : "ONLINE CLIENT";
+        bool linked = (gs->net && gs->net->peer_connected);
+        char badge[48];
+        if (linked) {
+            snprintf(badge, sizeof(badge), "%s %ums",
+                     (gs->session_mode == SESSION_ONLINE_HOST) ? "HOST" : "CLIENT",
+                     (unsigned int)gs->net->rtt_ms);
+        } else {
+            snprintf(badge, sizeof(badge), "LINK LOST");
+        }
         int bw = assets_measure_text(gs->assets, badge, 10);
         int bx = LUMPER_VIRTUAL_WIDTH - bw - 18;
         float pulse = 0.5f + 0.5f * sinf(gs->stage_time_sec * 6.0f);
-        DrawCircle(bx - 6, 11, 3.0f, Fade((Color){ 60, 255, 160, 255 }, 0.45f + 0.55f * pulse));
-        assets_draw_text(gs->assets, badge, bx, 6, 10, (Color){ 80, 255, 180, 255 });
+        Color dot = linked ? (Color){ 60, 255, 160, 255 } : (Color){ 255, 70, 90, 255 };
+        DrawCircle(bx - 6, 11, 3.0f, Fade(dot, 0.45f + 0.55f * pulse));
+        assets_draw_text(gs->assets, badge, bx, 6, 10, dot);
     } else {
         const char *badge = "OFFLINE SOLO";
         int bw = assets_measure_text(gs->assets, badge, 10);
         assets_draw_text(gs->assets, badge, LUMPER_VIRTUAL_WIDTH - bw - 8, 6, 10, SKYBLUE);
     }
 
-    /* Player Vertical HP Bars */
+    /* HP Bars: P1 on left, P2 on right in Co-op */
     draw_vertical_hp_bar(gs->assets, 10, 30, p1->hp, p1->max_hp, (Color){ 48, 200, 255, 255 }, "P1");
     if (online) {
-        const Player *p2 = &gs->players[1];
         draw_vertical_hp_bar(gs->assets, LUMPER_VIRTUAL_WIDTH - 20, 30,
                              p2->hp, p2->max_hp, (Color){ 255, 92, 110, 255 }, "P2");
     }
 
-    /* Vertical Buster Charge Gauge beside P1 HP */
-    float charge_pct = p1->charge_time / PLAYER_CHARGE_T2_SEC;
+    /* Local player's Buster Charge Gauge & Air-Dash Pip (left for Host/Solo, right for Client) */
+    float charge_pct = local_p->charge_time / PLAYER_CHARGE_T2_SEC;
     if (charge_pct > 1.0f) charge_pct = 1.0f;
-    int cx = 24, cy = 30, ch = 56;
+    int cx = (local_slot == 0) ? 24 : (LUMPER_VIRTUAL_WIDTH - 30);
+    int cy = 30, ch = 56;
     DrawRectangle(cx - 1, cy - 1, 6, ch + 2, (Color){ 8, 14, 24, 200 });
     DrawRectangleLines(cx - 1, cy - 1, 6, ch + 2, (Color){ 64, 105, 145, 255 });
     if (charge_pct > 0.02f) {
         int fill_h = (int)(charge_pct * (float)ch);
-        Color c_col = (p1->charge_tier == 2)
+        Color c_col = (local_p->charge_tier == 2)
                           ? (((int)(gs->stage_time_sec * 20.0f) % 2 == 0) ? GOLD : WHITE)
-                          : ((p1->charge_tier == 1) ? (Color){ 72, 230, 255, 255 } : (Color){ 60, 130, 180, 255 });
+                          : ((local_p->charge_tier == 1) ? (Color){ 72, 230, 255, 255 } : (Color){ 60, 130, 180, 255 });
         DrawRectangle(cx, cy + (ch - fill_h), 4, fill_h, c_col);
     }
 
-    /* Air-Dash Pip under P1 HP */
-    DrawRectangle(8, 106, 14, 6, (Color){ 10, 16, 28, 210 });
-    DrawRectangle(9, 107, 12, 4, p1->air_dash_available ? (Color){ 80, 255, 180, 255 } : DARKGRAY);
+    int pip_x = (local_slot == 0) ? 8 : (LUMPER_VIRTUAL_WIDTH - 22);
+    DrawRectangle(pip_x, 106, 14, 6, (Color){ 10, 16, 28, 210 });
+    DrawRectangle(pip_x + 1, 107, 12, 4, local_p->air_dash_available ? (Color){ 80, 255, 180, 255 } : DARKGRAY);
 
-    /* Boss Vertical HP Bar (Mega Man style, fills dramatically during Intro) */
+    /* Boss HP Bar */
     if (boss->state == BOSS_STATE_INTRO || boss->state == BOSS_STATE_ACTIVE || boss->state == BOSS_STATE_DYING) {
-        int boss_bar_x = online ? (LUMPER_VIRTUAL_WIDTH - 36) : (LUMPER_VIRTUAL_WIDTH - 20);
+        int boss_bar_x = online ? (LUMPER_VIRTUAL_WIDTH - 46) : (LUMPER_VIRTUAL_WIDTH - 20);
         int shown_hp = boss->hp;
         if (boss->state == BOSS_STATE_INTRO) {
             float fill_t = 1.0f - (boss->state_timer / 1.45f);
@@ -110,7 +121,6 @@ void hud_render(const GameState *gs, const InputState *in) {
                          : (Color){ 255, 175, 45, 255 };
         draw_vertical_hp_bar(gs->assets, boss_bar_x, 30, shown_hp, boss->max_hp, bcol, "BS");
 
-        /* Boss Nameplate at top-center under clock */
         int nw = assets_measure_text(gs->assets, boss->name, 9);
         int nx = (LUMPER_VIRTUAL_WIDTH - nw) / 2;
         DrawRectangle(nx - 6, 25, nw + 12, 13, (Color){ 24, 10, 16, 210 });
@@ -118,7 +128,6 @@ void hud_render(const GameState *gs, const InputState *in) {
         assets_draw_text(gs->assets, boss->name, nx, 27, 9, WHITE);
     }
 
-    /* Flashing WARNING // BOSS APPROACHING Banner during Intro */
     if (boss->state == BOSS_STATE_INTRO) {
         float flash = 0.45f + 0.55f * fabsf(sinf(boss->anim_time * 16.0f));
         int by = 92;
@@ -135,10 +144,9 @@ void hud_render(const GameState *gs, const InputState *in) {
         assets_draw_text(gs->assets, boss->name, (LUMPER_VIRTUAL_WIDTH - nw) / 2, by + 30, 10, GOLD);
     }
 
-    /* Bottom Combat Hint Strip */
     DrawRectangle(0, LUMPER_VIRTUAL_HEIGHT - 16, LUMPER_VIRTUAL_WIDTH, 16, (Color){ 8, 12, 22, 195 });
     const char *controls = (in->active_device == INPUT_DEVICE_KEYBOARD)
-                               ? "WASD/Arrows:Move  Z/Space:Jump  X/J:Shoot/Charge  C/Shift:Dash  F7:BossWarp  Esc:Pause"
-                               : "Stick/DPad:Move  A:Jump  X/RT:Shoot/Charge  B/RB/LT:Dash  F7:BossWarp  Start:Pause";
+                               ? "WASD/Arrows:Move  Z/Space:Jump  X/J:Shoot/Charge  C/Shift:Dash  Esc:Pause"
+                               : "Stick/DPad:Move  A:Jump  X/RT:Shoot/Charge  B/RB/LT:Dash  Start:Pause";
     assets_draw_text(gs->assets, controls, 6, LUMPER_VIRTUAL_HEIGHT - 13, 8, (Color){ 165, 190, 220, 255 });
 }

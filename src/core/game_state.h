@@ -9,6 +9,7 @@
 #include "entities/projectile.h"
 #include "input/input.h"
 #include "levels/level.h"
+#include "net/net.h"
 #include "render/renderer.h"
 #include "render/shaders.h"
 #include "ui/hud.h"
@@ -49,10 +50,14 @@ typedef struct GameState {
     float screen_timer;
     int gameover_selected;
 
+    /* Tracks previous P2 remote input mask on Host for crisp edge detection */
+    uint16_t prev_remote_mask;
+
     /* Non-owning handles to engine subsystems */
     const Assets *assets;
     const AudioSystem *audio;
     ShaderSystem *shaders;
+    NetSession *net;
 
     /* Active Stage & Combat Entities */
     Level level;
@@ -68,8 +73,13 @@ typedef struct GameState {
     CreditsState credits;
 } GameState;
 
-void game_state_init(GameState *gs, const Assets *assets, const AudioSystem *audio, ShaderSystem *shaders);
+void game_state_init(GameState *gs,
+                     const Assets *assets,
+                     const AudioSystem *audio,
+                     ShaderSystem *shaders,
+                     NetSession *net);
 bool game_state_is_online(const GameState *gs);
+int game_state_local_slot(const GameState *gs);
 const char *game_state_level_name(const GameState *gs);
 
 void game_state_enter_screen(GameState *gs, GameScreen next_screen);

@@ -8,6 +8,7 @@
 #include "entities/projectile.h"
 #include "input/input.h"
 #include "levels/level.h"
+#include "net/net.h"
 #include "physics/physics.h"
 #include "render/renderer.h"
 #include "render/shaders.h"
@@ -19,20 +20,20 @@
 #define MAX_PICKUPS 16
 
 typedef enum EnemyKind {
-    ENEMY_WASP = 0,   /* 1 HP hovering patrol shooter */
-    ENEMY_SPIDER,     /* 3 HP grounded patrol mech */
-    ENEMY_SCARAB,     /* 3 HP Mettaur-style front-shielded mech */
-    ENEMY_HORNET,     /* 2 HP swooping dive-bomber */
-    ENEMY_ALIEN       /* 3 HP agile running/jumping bio-hunter */
+    ENEMY_WASP = 0,
+    ENEMY_SPIDER,
+    ENEMY_SCARAB,
+    ENEMY_HORNET,
+    ENEMY_ALIEN
 } EnemyKind;
 
 typedef enum BossType {
     BOSS_NONE = 0,
-    BOSS_ARACHNID,    /* Stage 01: Aegis Arachnid */
-    BOSS_FURNACE,     /* Stage 02: Furnace Scarab */
-    BOSS_SENTINEL,    /* Stage 03: Cryo Sentinel */
-    BOSS_DRILL_TITAN, /* Stage 04: 120px Bore Titan Mk-IV */
-    BOSS_OVERLORD     /* Stage 05: Centipede Overlord */
+    BOSS_ARACHNID,
+    BOSS_FURNACE,
+    BOSS_SENTINEL,
+    BOSS_DRILL_TITAN,
+    BOSS_OVERLORD
 } BossType;
 
 typedef enum BossPhase {
@@ -60,7 +61,6 @@ typedef struct Enemy {
     float ai_timer;
     float hit_flash_timer;
 
-    /* Archetype-specific flags */
     bool shielded;
     int ai_substate;
 } Enemy;
@@ -117,6 +117,11 @@ void enemy_pool_update(EnemyPool *pool,
                        Vector2 cam_pos,
                        bool online_mode,
                        float dt);
+
+/* Phase 6B: Host pack & Client apply for Enemies, Pickups & Boss */
+void enemy_pool_pack_net_snap(const EnemyPool *pool, NetWorldSnap *snap);
+void enemy_pool_apply_net_snap(EnemyPool *pool, const NetWorldSnap *snap, const AudioSystem *audio);
+void enemy_pool_update_client_visuals(EnemyPool *pool, float dt);
 
 void enemy_pool_render(const EnemyPool *pool, const Assets *assets, Vector2 cam_pos);
 
