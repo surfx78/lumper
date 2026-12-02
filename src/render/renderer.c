@@ -65,14 +65,20 @@ void renderer_update(Renderer *r, float dt) {
 
     if (r->shake_timer > 0.0f) {
         r->shake_timer -= dt;
-        if (r->shake_timer < 0.0f) {
+        if (r->shake_timer <= 0.0f) {
             r->shake_timer = 0.0f;
+            r->shake_duration = 0.0f;
             r->shake_intensity = 0.0f;
         }
     }
 }
 
 void renderer_add_shake(Renderer *r, float intensity_px, float duration_sec) {
+    if (!r) return;
+    /* Cap maximum shake so high-DPI / ultrawide monitors never violently thrash */
+    if (intensity_px > 4.5f) intensity_px = 4.5f;
+    if (duration_sec > 0.35f) duration_sec = 0.35f;
+
     if (intensity_px > r->shake_intensity) {
         r->shake_intensity = intensity_px;
     }
@@ -80,6 +86,13 @@ void renderer_add_shake(Renderer *r, float intensity_px, float duration_sec) {
         r->shake_timer = duration_sec;
         r->shake_duration = duration_sec;
     }
+}
+
+void renderer_reset_shake(Renderer *r) {
+    if (!r) return;
+    r->shake_timer = 0.0f;
+    r->shake_duration = 0.0f;
+    r->shake_intensity = 0.0f;
 }
 
 void renderer_toggle_integer_scaling(Renderer *r) {
@@ -108,8 +121,9 @@ void renderer_present(const Renderer *r, const Shader *post_shader) {
     Rectangle dst = r->dest_rect;
     if (r->shake_timer > 0.0f && r->shake_duration > 0.0f) {
         float decay = r->shake_timer / r->shake_duration;
-        float mag = r->shake_intensity * decay * r->scale;
+        float mag = r->shake_intensity * decay * (r->scale < 3.0f ? r->scale : 3.0f);
         int range = (int)ceilf(mag);
+        if (range > 12) range = 12;
         if (range > 0) {
             dst.x += (float)GetRandomValue(-range, range);
             dst.y += (float)GetRandomValue(-range, range);

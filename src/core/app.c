@@ -62,6 +62,11 @@ void app_run(App *app) {
             break;
         }
 
+        /* Never allow camera shake to bleed into menus or Game Over */
+        if (app->game.screen != SCREEN_PLAYING) {
+            renderer_reset_shake(&app->renderer);
+        }
+
         shaders_update(&app->shaders, frame_dt);
         renderer_update(&app->renderer, frame_dt);
         renderer_begin_canvas(&app->renderer, (Color){ 10, 14, 24, 255 });

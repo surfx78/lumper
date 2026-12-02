@@ -3,7 +3,7 @@
 #include <math.h>
 #include <string.h>
 
-/* Mega Man X Movement Tuning (Locked from Phase 3.1) */
+/* Mega Man X Movement Tuning */
 #define P_HITBOX_W           12.0f
 #define P_HITBOX_H           20.0f
 #define P_GRAVITY            880.0f
@@ -79,6 +79,64 @@ static void spawn_ghost(Player *p) {
     }
 }
 
+static void spawn_death_orbs(Player *p) {
+    float cx = p->body.x + p->body.w * 0.5f;
+    float cy = p->body.y + p->body.h * 0.5f;
+
+    /* Classic Mega Man X dual-ring 16-orb radial plasma burst */
+    for (int i = 0; i < PLAYER_DEATH_ORBS; ++i) {
+        bool outer = (i < 8);
+        int idx = i % 8;
+        float angle = ((float)idx / 8.0f) * 6.2831853f + (outer ? 0.0f : 0.392699f);
+        float speed = outer ? 115.0f : 62.0f;
+
+        p->death_orbs[i].active = true;
+        p->death_orbs[i].x = cx;
+        p->death_orbs[i].y = cy;
+        p->death_orbs[i].vx = cosf(angle) * speed;
+        p->death_orbs[i].vy = sinf(angle) * speed;
+        p->death_orbs[i].radius = outer ? 4.2f : 3.2f;
+    }
+}
+
+void player_kill(Player *p, ProjectilePool *proj, const AudioSystem *audio,
+                 Renderer *renderer, const InputState *in) {
+    if (!p || p->death_fx_started) return;
+
+    p->hp = 0;
+    p->dead = true;
+    p->death_fx_started = true;
+    p->death_timer = 0.0f;
+    p->anim = PANIM_DEATH;
+    p->invuln_timer = 0.0f;
+    p->hurt_lock_timer = 0.0f;
+    p->is_dashing = false;
+    p->is_air_dashing = false;
+    p->wall_sliding = false;
+    p->charge_time = 0.0f;
+    p->charge_tier = 0;
+    p->body.vx = 0.0f;
+    p->body.vy = 0.0f;
+
+    spawn_death_orbs(p);
+
+    if (proj) {
+        vfx_spawn(proj, VFX_EXPLOSION_BIG, p->body.x + p->body.w * 0.5f, p->body.y + p->body.h * 0.5f, p->facing);
+    }
+
+    /* Reset any stacked shake first, then apply one clean controlled impact jolt */
+    renderer_reset_shake(renderer);
+    renderer_add_shake(renderer, 2.2f, 0.16f);
+    audio_play_sfx(audio, SFX_EXPLOSION_BIG);
+    if (in) {
+        input_trigger_rumble(in, 0.65f, 0.65f, 0.18f);
+    }
+}
+
+bool player_death_anim_done(const Player *p) {
+    return (p != NULL && p->dead && p->death_fx_started && p->death_timer >= PLAYER_DEATH_DURATION);
+}
+
 static void fire_buster_shot(Player *p,
                              ProjectilePool *proj,
                              ProjectileKind kind,
@@ -87,7 +145,6 @@ static void fire_buster_shot(Player *p,
                              const InputState *in) {
     if (!proj) return;
 
-    /* Wall-sliding hunters aim outward away from the wall */
     int aim_dir = p->wall_sliding ? (-p->wall_slide_dir) : p->facing;
     float muzzle_x = (aim_dir > 0) ? (p->body.x + p->body.w + 4.0f) : (p->body.x - 4.0f);
     float muzzle_y = p->body.y + 9.0f;
@@ -103,11 +160,11 @@ static void fire_buster_shot(Player *p,
 
         if (kind == PROJ_PLAYER_CHARGE2) {
             audio_play_sfx_pitch(audio, SFX_CHARGE_SHOT, 0.92f, 0.92f);
-            renderer_add_shake(renderer, 3.2f, 0.12f);
+            renderer_add_shake(renderer, 2.6f, 0.11f);
             if (in) input_trigger_rumble(in, 0.55f, 0.70f, 0.11f);
         } else if (kind == PROJ_PLAYER_CHARGE1) {
             audio_play_sfx_pitch(audio, SFX_CHARGE_SHOT, 1.18f, 0.78f);
-            renderer_add_shake(renderer, 1.6f, 0.07f);
+            renderer_add_shake(renderer, 1.4f, 0.07f);
             if (in) input_trigger_rumble(in, 0.25f, 0.42f, 0.06f);
         } else {
             audio_play_sfx_pitch(audio, SFX_BUSTER_SHOT, 1.0f + (float)GetRandomValue(-4, 4) * 0.015f, 0.65f);
@@ -125,23 +182,28 @@ void player_apply_damage(Player *p,
     if (p->invuln_timer > 0.0f || p->dead) {
         return;
     }
+
     p->hp -= dmg;
     if (p->hp <= 0) {
         p->hp = 0;
         p->dead = true;
+        p->body.vx = 0.0f;
+        p->body.vy = 0.0f;
+        return; /* player_kill() launches the death animation & controlled VFX */
     }
-    p->invuln_timer = 1.10f;
-    p->hurt_lock_timer = 0.22f;
+
+    p->invuln_timer = 1.15f;
+    p->hurt_lock_timer = 0.20f;
     p->is_dashing = false;
     p->is_air_dashing = false;
     p->wall_sliding = false;
-    p->body.vx = knock_dir * 120.0f;
-    p->body.vy = -175.0f;
+    p->body.vx = knock_dir * 110.0f;
+    p->body.vy = -205.0f;
 
     audio_play_sfx(audio, SFX_PLAYER_HURT);
-    renderer_add_shake(renderer, 3.5f, 0.14f);
+    renderer_add_shake(renderer, 2.0f, 0.10f);
     if (in) {
-        input_trigger_rumble(in, 0.55f, 0.70f, 0.14f);
+        input_trigger_rumble(in, 0.45f, 0.55f, 0.11f);
     }
 }
 
@@ -184,8 +246,24 @@ void player_update(Player *p,
         }
     }
 
+    /* Player Death Animation Sequence (physics halted cleanly so hazards never loop) */
     if (p->dead) {
+        if (!p->death_fx_started) {
+            player_kill(p, proj, audio, renderer, in);
+        }
+        p->death_timer += dt;
         p->anim_timer += dt;
+        p->anim = PANIM_DEATH;
+
+        /* Start radial plasma orbs right as the death sprite finishes disintegrating */
+        if (p->death_timer >= 0.22f) {
+            for (int i = 0; i < PLAYER_DEATH_ORBS; ++i) {
+                if (p->death_orbs[i].active) {
+                    p->death_orbs[i].x += p->death_orbs[i].vx * dt;
+                    p->death_orbs[i].y += p->death_orbs[i].vy * dt;
+                }
+            }
+        }
         return;
     }
 
@@ -276,7 +354,6 @@ void player_update(Player *p,
             p->charge_tier = 0;
         }
     } else if (!accept_input && p->charge_tier > 0) {
-        /* Keep charge safely capped while online pause overlay is open */
         if (p->charge_time > PLAYER_CHARGE_T2_SEC) p->charge_time = PLAYER_CHARGE_T2_SEC;
     }
 
@@ -462,16 +539,24 @@ void player_update(Player *p,
 
     if (p->body.touching_hazard) {
         player_apply_damage(p, 4, (float)(-p->facing), audio, renderer, in);
+        if (p->dead) {
+            player_kill(p, proj, audio, renderer, in);
+            return;
+        }
     }
 
     if (p->body.y > level_pixel_height(lvl) + 32.0f) {
         player_apply_damage(p, 6, 0.0f, audio, renderer, in);
-        if (!p->dead) {
-            p->body.x = p->safe_pos.x;
-            p->body.y = p->safe_pos.y;
-            p->body.vx = 0.0f;
-            p->body.vy = 0.0f;
+        if (p->dead) {
+            /* Clamp death position to bottom of visible screen so animation is visible */
+            p->body.y = level_pixel_height(lvl) - 24.0f;
+            player_kill(p, proj, audio, renderer, in);
+            return;
         }
+        p->body.x = p->safe_pos.x;
+        p->body.y = p->safe_pos.y;
+        p->body.vx = 0.0f;
+        p->body.vy = 0.0f;
     }
 
     if (p->body.touching_goal) {
@@ -609,6 +694,62 @@ void player_render(const Player *p, const Assets *assets, Vector2 cam_pos) {
         }
     }
 
+    /* Dedicated Player Death Animation (Astronaut_Death 4-frame + Mega Man X 16-orb burst) */
+    if (p->dead) {
+        float sx = p->body.x - cam_pos.x;
+        float sy = p->body.y - cam_pos.y;
+
+        /* Phase A (0.0s - 0.48s): 4-frame Astronaut_Death.png collapse/disintegration */
+        if (p->death_timer < 0.48f) {
+            float dt_norm = p->death_timer / 0.48f;
+            Color dcol = (((int)(p->death_timer * 20.0f)) % 2 == 0) ? WHITE : p->tint;
+            dcol = Fade(dcol, 1.0f - dt_norm * 0.35f);
+
+            if (assets_has_texture(assets, TEX_PLAYER_DEATH)) {
+                Texture2D tex = assets_get_texture(assets, TEX_PLAYER_DEATH);
+                int f = (int)(dt_norm * 4.0f);
+                if (f > 3) f = 3;
+                int pad = assets_get_bottom_pad(assets, TEX_PLAYER_DEATH);
+                Rectangle src = {
+                    (float)(f * 32),
+                    0.0f,
+                    (p->facing < 0) ? -32.0f : 32.0f,
+                    32.0f
+                };
+                Rectangle dst = {
+                    floorf(sx - 10.0f),
+                    floorf(sy + P_HITBOX_H - 32.0f + (float)pad),
+                    32.0f,
+                    32.0f
+                };
+                DrawTexturePro(tex, src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, dcol);
+            } else {
+                DrawCircle((int)(sx + p->body.w * 0.5f), (int)(sy + p->body.h * 0.5f),
+                           10.0f * (1.0f - dt_norm), dcol);
+            }
+        }
+
+        /* Phase B (0.22s - 1.15s): Mega Man X Expanding Radial Plasma Orbs */
+        if (p->death_timer >= 0.22f) {
+            float orb_t = (p->death_timer - 0.22f) / (PLAYER_DEATH_DURATION - 0.22f);
+            if (orb_t > 1.0f) orb_t = 1.0f;
+            float alpha = 1.0f - orb_t * orb_t;
+            float pulse = 0.85f + 0.25f * sinf(p->death_timer * 32.0f);
+
+            for (int i = 0; i < PLAYER_DEATH_ORBS; ++i) {
+                const DeathOrb *o = &p->death_orbs[i];
+                if (!o->active) continue;
+                int ox = (int)floorf(o->x - cam_pos.x);
+                int oy = (int)floorf(o->y - cam_pos.y);
+                float r = o->radius * pulse * (1.0f - 0.35f * orb_t);
+                DrawCircle(ox, oy, r + 2.0f, Fade(p->tint, alpha * 0.45f));
+                DrawCircle(ox, oy, r, Fade(p->tint, alpha));
+                DrawCircle(ox, oy, r * 0.52f, Fade(WHITE, alpha));
+            }
+        }
+        return;
+    }
+
     for (int i = 0; i < PLAYER_MAX_AFTERIMAGES; ++i) {
         const DashGhost *g = &p->ghosts[i];
         if (!g->active) continue;
@@ -626,7 +767,6 @@ void player_render(const Player *p, const Assets *assets, Vector2 cam_pos) {
     float cx = sx + p->body.w * 0.5f;
     float cy = sy + p->body.h * 0.5f;
 
-    /* Render Charge Aura behind Hunter */
     draw_charge_aura(p, assets, cx, cy);
 
     Color draw_tint = p->tint;

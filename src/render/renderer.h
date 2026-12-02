@@ -1,4 +1,4 @@
-﻿#ifndef LUMPER_RENDERER_H
+#ifndef LUMPER_RENDERER_H
 #define LUMPER_RENDERER_H
 
 #include <raylib.h>
@@ -23,12 +23,11 @@ void renderer_shutdown(Renderer *r);
 void renderer_update(Renderer *r, float dt);
 
 void renderer_add_shake(Renderer *r, float intensity_px, float duration_sec);
+void renderer_reset_shake(Renderer *r);
 void renderer_toggle_integer_scaling(Renderer *r);
 
 void renderer_begin_canvas(Renderer *r, Color clear_color);
 void renderer_end_canvas(Renderer *r);
-
-/* Pass NULL for post_shader when no full-screen shader (e.g. hit-frame) is active */
 void renderer_present(const Renderer *r, const Shader *post_shader);
 
 Vector2 renderer_screen_to_virtual(const Renderer *r, Vector2 screen_pos);

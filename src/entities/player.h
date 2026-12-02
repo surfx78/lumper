@@ -15,6 +15,8 @@
 
 #define PLAYER_MAX_AFTERIMAGES 6
 #define PLAYER_MAX_DUST        12
+#define PLAYER_DEATH_ORBS      16
+#define PLAYER_DEATH_DURATION  1.15f
 
 #define PLAYER_CHARGE_T1_SEC   0.45f
 #define PLAYER_CHARGE_T2_SEC   1.10f
@@ -26,7 +28,8 @@ typedef enum PlayerAnimState {
     PANIM_FALL,
     PANIM_WALL_SLIDE,
     PANIM_DASH,
-    PANIM_HURT
+    PANIM_HURT,
+    PANIM_DEATH
 } PlayerAnimState;
 
 typedef struct DashGhost {
@@ -49,6 +52,15 @@ typedef struct DustBurst {
     int facing;
 } DustBurst;
 
+typedef struct DeathOrb {
+    bool active;
+    float x;
+    float y;
+    float vx;
+    float vy;
+    float radius;
+} DeathOrb;
+
 typedef struct Player {
     int slot; /* 0 = P1 Cyan, 1 = P2 Crimson */
     PhysicsBody body;
@@ -56,7 +68,7 @@ typedef struct Player {
 
     int hp;
     int max_hp;
-    int facing; /* +1 right, -1 left */
+    int facing;
 
     /* Mega Man X Movement Timers */
     float coyote_timer;
@@ -80,15 +92,18 @@ typedef struct Player {
     /* Buster & 2-Tier Charge Shot */
     float fire_cooldown;
     float charge_time;
-    int charge_tier; /* 0 = none, 1 = semi, 2 = full X-charge */
+    int charge_tier;
     float shoot_flash_timer;
 
-    /* Damage & Respawn */
+    /* Damage, Death Animation & Respawn */
     float invuln_timer;
     float hurt_lock_timer;
     Vector2 safe_pos;
     bool reached_goal;
     bool dead;
+    bool death_fx_started;
+    float death_timer;
+    DeathOrb death_orbs[PLAYER_DEATH_ORBS];
 
     /* Animation & VFX */
     PlayerAnimState anim;
@@ -100,6 +115,10 @@ typedef struct Player {
 } Player;
 
 void player_init(Player *p, int slot, Vector2 spawn_pos);
+void player_kill(Player *p, ProjectilePool *proj, const AudioSystem *audio,
+                 Renderer *renderer, const InputState *in);
+bool player_death_anim_done(const Player *p);
+
 void player_apply_damage(Player *p,
                          int dmg,
                          float knock_dir,

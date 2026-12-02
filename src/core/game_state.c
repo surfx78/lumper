@@ -31,9 +31,12 @@ static void update_camera(GameState *gs, float dt) {
 
     float target_x, target_y;
     if (gs->level.boss_door_locked && gs->level.boss_door_x > 0) {
-        /* Smoothly lock camera cleanly onto the 480px Boss Arena */
         target_x = (float)(gs->level.boss_door_x * gs->level.tile_size);
         target_y = max_y;
+    } else if (p->dead) {
+        /* Hold camera steadily centered on the player during death animation */
+        target_x = p->body.x - (float)LUMPER_VIRTUAL_WIDTH * 0.5f;
+        target_y = p->body.y - (float)LUMPER_VIRTUAL_HEIGHT * 0.5f;
     } else {
         float lookahead = (float)p->facing * 36.0f;
         target_x = p->body.x + lookahead - (float)LUMPER_VIRTUAL_WIDTH * 0.45f;
@@ -120,7 +123,6 @@ void game_state_restart_level(GameState *gs) {
     setup_current_level(gs);
 }
 
-/* Phase 5 Co-op P2 Preview AI (replaced by ENet peer packets in Phase 6) */
 static void simulate_p2_coop_preview(GameState *gs, Renderer *renderer, float dt) {
     Player *p1 = &gs->players[0];
     Player *p2 = &gs->players[1];
@@ -160,7 +162,7 @@ static void simulate_p2_coop_preview(GameState *gs, Renderer *renderer, float dt
 
 static void update_playing(GameState *gs, const InputState *in, Renderer *renderer, float dt) {
     if (!gs->pause_menu_open) {
-        if (input_is_pressed(in, INPUT_PAUSE)) {
+        if (input_is_pressed(in, INPUT_PAUSE) && !gs->players[0].dead) {
             gs->pause_menu_open = true;
             menu_pause_reset(&gs->pause_menu);
             audio_play_sfx(gs->audio, SFX_UI_PAUSE_OPEN);
@@ -169,6 +171,7 @@ static void update_playing(GameState *gs, const InputState *in, Renderer *render
     } else {
         menu_pause_update(gs, in, renderer, dt);
         if (gs->screen != SCREEN_PLAYING || gs->quit_requested) {
+            renderer_reset_shake(renderer);
             return;
         }
     }
@@ -187,16 +190,20 @@ static void update_playing(GameState *gs, const InputState *in, Renderer *render
     gs->world_tick++;
     gs->stage_time_sec += dt;
 
-    bool accept_p1 = !gs->pause_menu_open;
+    bool accept_p1 = (!gs->pause_menu_open && !gs->players[0].dead);
     int active_players = online ? 2 : 1;
 
-    /* F7 Developer Quick-Warp straight to the current stage's Boss Door! */
     if (accept_p1 && IsKeyPressed(KEY_F7) && gs->level.boss_door_x > 0 && !gs->level.boss_door_locked) {
         gs->players[0].body.x = (float)((gs->level.boss_door_x - 2) * LUMPER_TILE_SIZE);
         gs->players[0].body.y = 13.0f * (float)LUMPER_TILE_SIZE;
         gs->players[0].body.vx = 0.0f;
         gs->players[0].body.vy = 0.0f;
         snap_camera_to_player(gs);
+    }
+
+    /* F6 triggers full Player Death Animation for quick testing */
+    if (accept_p1 && IsKeyPressed(KEY_F6)) {
+        player_kill(&gs->players[0], &gs->projectiles, gs->audio, renderer, in);
     }
 
     player_update(&gs->players[0], in, &gs->level, &gs->projectiles, gs->audio, renderer, accept_p1, dt);
@@ -211,13 +218,17 @@ static void update_playing(GameState *gs, const InputState *in, Renderer *render
 
     update_camera(gs, dt);
 
-    if (gs->players[0].reached_goal || (accept_p1 && IsKeyPressed(KEY_F5))) {
+    if (!gs->players[0].dead && (gs->players[0].reached_goal || (accept_p1 && IsKeyPressed(KEY_F5)))) {
+        renderer_reset_shake(renderer);
         audio_play_sfx(gs->audio, SFX_STAGE_CLEAR);
         game_state_enter_screen(gs, SCREEN_LEVEL_CLEAR);
         return;
     }
 
-    if (gs->players[0].dead || (accept_p1 && IsKeyPressed(KEY_F6))) {
+    /* Wait until the 1.15s Player Death Animation completes before showing Game Over */
+    if (player_death_anim_done(&gs->players[0])) {
+        renderer_reset_shake(renderer);
+        input_trigger_rumble(in, 0.0f, 0.0f, 0.0f);
         audio_play_sfx(gs->audio, SFX_GAME_OVER);
         game_state_enter_screen(gs, SCREEN_GAME_OVER);
         return;
@@ -295,17 +306,24 @@ static void update_game_over(GameState *gs, const InputState *in, float dt) {
         audio_play_sfx(gs->audio, SFX_UI_MOVE);
     }
 
-    if (gs->screen_timer >= 0.25f && input_is_pressed(in, INPUT_CONFIRM)) {
-        audio_play_sfx(gs->audio, SFX_UI_CONFIRM);
-        if (gs->gameover_selected == 0) {
-            game_state_start_campaign(gs, gs->session_mode, gs->current_level);
-        } else {
+    if (gs->screen_timer >= 0.25f) {
+        if (input_is_pressed(in, INPUT_CANCEL)) {
+            audio_play_sfx(gs->audio, SFX_UI_CANCEL);
             game_state_enter_screen(gs, SCREEN_START_MENU);
+            return;
+        }
+        if (input_is_pressed(in, INPUT_CONFIRM)) {
+            audio_play_sfx(gs->audio, SFX_UI_CONFIRM);
+            if (gs->gameover_selected == 0) {
+                game_state_start_campaign(gs, gs->session_mode, gs->current_level);
+            } else {
+                game_state_enter_screen(gs, SCREEN_START_MENU);
+            }
         }
     }
 }
 
-static void render_game_over(const GameState *gs) {
+static void render_game_over(const GameState *gs, const InputState *in) {
     DrawRectangle(0, 0, LUMPER_VIRTUAL_WIDTH, LUMPER_VIRTUAL_HEIGHT, (Color){ 16, 8, 12, 255 });
 
     const char *hdr = "MISSION FAILED";
@@ -325,6 +343,12 @@ static void render_game_over(const GameState *gs) {
         }
         assets_draw_text(gs->assets, opts[i], ox + 22, oy + 1, 10, sel ? WHITE : GRAY);
     }
+
+    const char *hint = (in->active_device == INPUT_DEVICE_KEYBOARD)
+                           ? "[Enter/Z] Confirm   [Esc] Title"
+                           : "[A] Confirm   [B] Title";
+    int htw = assets_measure_text(gs->assets, hint, 9);
+    assets_draw_text(gs->assets, hint, (LUMPER_VIRTUAL_WIDTH - htw) / 2, 212, 9, LIGHTGRAY);
 }
 
 void game_state_update(GameState *gs, const InputState *in, Renderer *renderer, float dt) {
@@ -371,7 +395,7 @@ void game_state_render(const GameState *gs, const InputState *in, const Renderer
             render_level_clear(gs, in);
             break;
         case SCREEN_GAME_OVER:
-            render_game_over(gs);
+            render_game_over(gs, in);
             break;
         case SCREEN_CREDITS:
             scene_credits_render(gs, in);

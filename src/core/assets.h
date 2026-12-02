@@ -4,6 +4,8 @@
 #include <raylib.h>
 #include <stdbool.h>
 
+#define ASSETS_MAX_ANIM_FRAMES 12
+
 typedef enum TextureAssetId {
     TEX_PLAYER_IDLE = 0,
     TEX_PLAYER_RUN,
@@ -40,10 +42,19 @@ typedef enum TextureAssetId {
     TEX_COUNT
 } TextureAssetId;
 
+typedef struct SpriteAnimMeta {
+    int frame_w;
+    int frame_h;
+    int frame_count;
+    int col[ASSETS_MAX_ANIM_FRAMES];
+    int row[ASSETS_MAX_ANIM_FRAMES];
+} SpriteAnimMeta;
+
 typedef struct Assets {
     Texture2D textures[TEX_COUNT];
     bool tex_loaded[TEX_COUNT];
     int tex_bottom_pad[TEX_COUNT];
+    SpriteAnimMeta tex_anim[TEX_COUNT];
 
     Font font_ui;
     Font font_title;
@@ -56,6 +67,7 @@ void assets_shutdown(Assets *a);
 bool assets_has_texture(const Assets *a, TextureAssetId id);
 Texture2D assets_get_texture(const Assets *a, TextureAssetId id);
 int assets_get_bottom_pad(const Assets *a, TextureAssetId id);
+const SpriteAnimMeta *assets_get_anim(const Assets *a, TextureAssetId id);
 
 void assets_draw_text(const Assets *a, const char *text, int x, int y, int font_size, Color color);
 int assets_measure_text(const Assets *a, const char *text, int font_size);

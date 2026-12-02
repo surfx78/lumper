@@ -10,57 +10,213 @@ $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 function Write-ProjectFile {
     param([string]$RelPath, [string]$Content)
     $full = Join-Path $root $RelPath
-    $dir = Split-Path $full -Parent
-    if (-not (Test-Path $dir)) {
-        New-Item -ItemType Directory -Path $dir -Force | Out-Null
-    }
     [System.IO.File]::WriteAllText($full, $Content, $utf8NoBom)
     Write-Host "  [OK] $RelPath" -ForegroundColor Cyan
 }
 
-Write-Host "Deploying Lumper Phase 5 (Full Enemy Roster, Pickups, Boss Doors & 5 Stage Bosses)..." -ForegroundColor Yellow
+Write-Host "Applying Lumper Phase 5.1 (Sprite Auto-Scan Fix, Safe Spike Death & Player Death Animation)..." -ForegroundColor Yellow
 
 # ------------------------------------------------------------------------------
-# 1. src/core/config.h
+# 1. src/render/renderer.h & src/render/renderer.c (clamped shake + reset API)
 # ------------------------------------------------------------------------------
-Write-ProjectFile "src/core/config.h" @'
-#ifndef LUMPER_CONFIG_H
-#define LUMPER_CONFIG_H
+Write-ProjectFile "src/render/renderer.h" @'
+#ifndef LUMPER_RENDERER_H
+#define LUMPER_RENDERER_H
 
-/* Build & Window Defaults */
-#define LUMPER_GAME_TITLE        "LUMPER"
-#define LUMPER_VERSION_STR       "0.5.0-phase5"
-#define LUMPER_WINDOW_WIDTH      1280
-#define LUMPER_WINDOW_HEIGHT     720
+#include <raylib.h>
+#include <stdbool.h>
 
-/* Crisp 16:9 Virtual Pixel Canvas */
-#define LUMPER_VIRTUAL_WIDTH     480
-#define LUMPER_VIRTUAL_HEIGHT    270
-#define LUMPER_TILE_SIZE         16
+typedef struct Renderer {
+    RenderTexture2D canvas;
+    int virtual_width;
+    int virtual_height;
+    bool integer_scaling;
+    Rectangle dest_rect;
+    float scale;
 
-/* Deterministic Fixed Simulation Step */
-#define LUMPER_FIXED_HZ          60
-#define LUMPER_FIXED_DT          (1.0f / 60.0f)
-#define LUMPER_MAX_FRAME_DT      0.10f
+    /* Camera / impact screen shake */
+    float shake_timer;
+    float shake_duration;
+    float shake_intensity;
+} Renderer;
 
-/* Campaign & Online Multiplayer Limits (Locked EPC Spec) */
-#define LUMPER_TOTAL_LEVELS      5
-#define LUMPER_MAX_PLAYERS       2
-#define LUMPER_NET_DEFAULT_PORT  27015
+bool renderer_init(Renderer *r, int virtual_w, int virtual_h);
+void renderer_shutdown(Renderer *r);
+void renderer_update(Renderer *r, float dt);
 
-/* Controller Tuning */
-#define LUMPER_STICK_DEADZONE    0.25f
-#define LUMPER_TRIGGER_THRESHOLD 0.50f
+void renderer_add_shake(Renderer *r, float intensity_px, float duration_sec);
+void renderer_reset_shake(Renderer *r);
+void renderer_toggle_integer_scaling(Renderer *r);
 
-/* Level Grid Capacity */
-#define LUMPER_MAX_LEVEL_W       128
-#define LUMPER_MAX_LEVEL_H       32
+void renderer_begin_canvas(Renderer *r, Color clear_color);
+void renderer_end_canvas(Renderer *r);
+void renderer_present(const Renderer *r, const Shader *post_shader);
 
-#endif /* LUMPER_CONFIG_H */
+Vector2 renderer_screen_to_virtual(const Renderer *r, Vector2 screen_pos);
+
+#endif /* LUMPER_RENDERER_H */
+'@
+
+Write-ProjectFile "src/render/renderer.c" @'
+#include "render/renderer.h"
+
+#include <math.h>
+#include <stddef.h>
+
+static void renderer_recompute_viewport(Renderer *r) {
+    float sw = (float)GetScreenWidth();
+    float sh = (float)GetScreenHeight();
+    float vw = (float)r->virtual_width;
+    float vh = (float)r->virtual_height;
+
+    if (sw <= 0.0f || sh <= 0.0f) {
+        return;
+    }
+
+    float scale_x = sw / vw;
+    float scale_y = sh / vh;
+    float scale = (scale_x < scale_y) ? scale_x : scale_y;
+
+    if (r->integer_scaling && scale >= 1.0f) {
+        scale = floorf(scale);
+    }
+
+    float draw_w = vw * scale;
+    float draw_h = vh * scale;
+
+    r->scale = scale;
+    r->dest_rect = (Rectangle){
+        floorf((sw - draw_w) * 0.5f),
+        floorf((sh - draw_h) * 0.5f),
+        draw_w,
+        draw_h
+    };
+}
+
+bool renderer_init(Renderer *r, int virtual_w, int virtual_h) {
+    r->virtual_width = virtual_w;
+    r->virtual_height = virtual_h;
+    r->integer_scaling = false;
+    r->scale = 1.0f;
+    r->shake_timer = 0.0f;
+    r->shake_duration = 0.0f;
+    r->shake_intensity = 0.0f;
+
+    r->canvas = LoadRenderTexture(virtual_w, virtual_h);
+    if (r->canvas.id == 0) {
+        return false;
+    }
+
+    SetTextureFilter(r->canvas.texture, TEXTURE_FILTER_POINT);
+    SetTextureWrap(r->canvas.texture, TEXTURE_WRAP_CLAMP);
+    renderer_recompute_viewport(r);
+    return true;
+}
+
+void renderer_shutdown(Renderer *r) {
+    if (r->canvas.id != 0) {
+        UnloadRenderTexture(r->canvas);
+        r->canvas.id = 0;
+    }
+}
+
+void renderer_update(Renderer *r, float dt) {
+    renderer_recompute_viewport(r);
+
+    if (r->shake_timer > 0.0f) {
+        r->shake_timer -= dt;
+        if (r->shake_timer <= 0.0f) {
+            r->shake_timer = 0.0f;
+            r->shake_duration = 0.0f;
+            r->shake_intensity = 0.0f;
+        }
+    }
+}
+
+void renderer_add_shake(Renderer *r, float intensity_px, float duration_sec) {
+    if (!r) return;
+    /* Cap maximum shake so high-DPI / ultrawide monitors never violently thrash */
+    if (intensity_px > 4.5f) intensity_px = 4.5f;
+    if (duration_sec > 0.35f) duration_sec = 0.35f;
+
+    if (intensity_px > r->shake_intensity) {
+        r->shake_intensity = intensity_px;
+    }
+    if (duration_sec > r->shake_timer) {
+        r->shake_timer = duration_sec;
+        r->shake_duration = duration_sec;
+    }
+}
+
+void renderer_reset_shake(Renderer *r) {
+    if (!r) return;
+    r->shake_timer = 0.0f;
+    r->shake_duration = 0.0f;
+    r->shake_intensity = 0.0f;
+}
+
+void renderer_toggle_integer_scaling(Renderer *r) {
+    r->integer_scaling = !r->integer_scaling;
+    renderer_recompute_viewport(r);
+}
+
+void renderer_begin_canvas(Renderer *r, Color clear_color) {
+    BeginTextureMode(r->canvas);
+    ClearBackground(clear_color);
+}
+
+void renderer_end_canvas(Renderer *r) {
+    (void)r;
+    EndTextureMode();
+}
+
+void renderer_present(const Renderer *r, const Shader *post_shader) {
+    Rectangle src = {
+        0.0f,
+        0.0f,
+        (float)r->canvas.texture.width,
+        -(float)r->canvas.texture.height
+    };
+
+    Rectangle dst = r->dest_rect;
+    if (r->shake_timer > 0.0f && r->shake_duration > 0.0f) {
+        float decay = r->shake_timer / r->shake_duration;
+        float mag = r->shake_intensity * decay * (r->scale < 3.0f ? r->scale : 3.0f);
+        int range = (int)ceilf(mag);
+        if (range > 12) range = 12;
+        if (range > 0) {
+            dst.x += (float)GetRandomValue(-range, range);
+            dst.y += (float)GetRandomValue(-range, range);
+        }
+    }
+
+    BeginDrawing();
+    ClearBackground(BLACK);
+
+    if (post_shader != NULL && post_shader->id > 0) {
+        BeginShaderMode(*post_shader);
+        DrawTexturePro(r->canvas.texture, src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, WHITE);
+        EndShaderMode();
+    } else {
+        DrawTexturePro(r->canvas.texture, src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, WHITE);
+    }
+
+    EndDrawing();
+}
+
+Vector2 renderer_screen_to_virtual(const Renderer *r, Vector2 screen_pos) {
+    if (r->scale <= 0.0f) {
+        return (Vector2){ 0.0f, 0.0f };
+    }
+    return (Vector2){
+        (screen_pos.x - r->dest_rect.x) / r->scale,
+        (screen_pos.y - r->dest_rect.y) / r->scale
+    };
+}
 '@
 
 # ------------------------------------------------------------------------------
-# 2. src/core/assets.h & src/core/assets.c (adds full enemy & 120px Drill Boss)
+# 2. src/core/assets.h & src/core/assets.c (auto-scans valid non-empty/non-flash frames)
 # ------------------------------------------------------------------------------
 Write-ProjectFile "src/core/assets.h" @'
 #ifndef LUMPER_ASSETS_H
@@ -68,6 +224,8 @@ Write-ProjectFile "src/core/assets.h" @'
 
 #include <raylib.h>
 #include <stdbool.h>
+
+#define ASSETS_MAX_ANIM_FRAMES 12
 
 typedef enum TextureAssetId {
     TEX_PLAYER_IDLE = 0,
@@ -105,10 +263,19 @@ typedef enum TextureAssetId {
     TEX_COUNT
 } TextureAssetId;
 
+typedef struct SpriteAnimMeta {
+    int frame_w;
+    int frame_h;
+    int frame_count;
+    int col[ASSETS_MAX_ANIM_FRAMES];
+    int row[ASSETS_MAX_ANIM_FRAMES];
+} SpriteAnimMeta;
+
 typedef struct Assets {
     Texture2D textures[TEX_COUNT];
     bool tex_loaded[TEX_COUNT];
     int tex_bottom_pad[TEX_COUNT];
+    SpriteAnimMeta tex_anim[TEX_COUNT];
 
     Font font_ui;
     Font font_title;
@@ -121,6 +288,7 @@ void assets_shutdown(Assets *a);
 bool assets_has_texture(const Assets *a, TextureAssetId id);
 Texture2D assets_get_texture(const Assets *a, TextureAssetId id);
 int assets_get_bottom_pad(const Assets *a, TextureAssetId id);
+const SpriteAnimMeta *assets_get_anim(const Assets *a, TextureAssetId id);
 
 void assets_draw_text(const Assets *a, const char *text, int x, int y, int font_size, Color color);
 int assets_measure_text(const Assets *a, const char *text, int font_size);
@@ -170,41 +338,160 @@ static const char *k_texture_paths[TEX_COUNT] = {
     "assets/sprites/spacerunner/EnergyPack.png"
 };
 
-static int detect_bottom_alpha_pad(Image img) {
-    if (img.data == NULL || img.width <= 0 || img.height <= 0) {
-        return 0;
-    }
-    Color *pixels = LoadImageColors(img);
-    if (!pixels) {
-        return 0;
-    }
+static int detect_bottom_alpha_pad(const Color *pixels, int w, int h) {
+    if (!pixels || w <= 0 || h <= 0) return 0;
     int pad = 0;
-    for (int y = img.height - 1; y >= 0; --y) {
+    for (int y = h - 1; y >= 0; --y) {
         bool row_empty = true;
-        for (int x = 0; x < img.width; ++x) {
-            if (pixels[y * img.width + x].a > 10) {
+        for (int x = 0; x < w; ++x) {
+            if (pixels[y * w + x].a > 10) {
                 row_empty = false;
                 break;
             }
         }
-        if (row_empty) {
-            pad++;
-        } else {
-            break;
+        if (row_empty) pad++;
+        else break;
+    }
+    return pad;
+}
+
+static void get_expected_cell_size(TextureAssetId id, int *fw, int *fh) {
+    switch (id) {
+        case TEX_ENEMY_WASP:
+        case TEX_ENEMY_SPIDER:
+        case TEX_ENEMY_SCARAB:
+            *fw = 16; *fh = 16; break;
+        case TEX_ENEMY_HORNET:
+            *fw = 24; *fh = 24; break;
+        case TEX_ENEMY_CENTIPEDE:
+        case TEX_ENEMY_ALIEN_IDLE:
+        case TEX_ENEMY_ALIEN_RUN:
+        case TEX_ENEMY_ALIEN_JUMP:
+        case TEX_PLAYER_DEATH:
+            *fw = 32; *fh = 32; break;
+        case TEX_BOSS_DRILL_FRONT:
+            *fw = 32; *fh = 120; break;
+        default:
+            *fw = 0; *fh = 0; break;
+    }
+}
+
+/* Scans a spritesheet grid to collect only valid non-empty, non-flash frames */
+static void detect_sprite_anim(const Color *pixels, int img_w, int img_h,
+                               int fw, int fh, SpriteAnimMeta *out) {
+    memset(out, 0, sizeof(*out));
+    out->frame_w = (fw > 0) ? fw : img_w;
+    out->frame_h = (fh > 0) ? fh : img_h;
+    out->frame_count = 1;
+    out->col[0] = 0;
+    out->row[0] = 0;
+
+    if (!pixels || fw <= 0 || fh <= 0 || img_w < fw || img_h < fh) {
+        return;
+    }
+
+    int cols = img_w / fw;
+    int rows = img_h / fh;
+    int best_row = -1;
+    int best_count = 0;
+    int best_cols[ASSETS_MAX_ANIM_FRAMES];
+
+    for (int r = 0; r < rows; ++r) {
+        int found = 0;
+        int row_cols[ASSETS_MAX_ANIM_FRAMES];
+        float base_luma = -1.0f;
+        int base_opaque = 0;
+
+        for (int c = 0; c < cols && found < ASSETS_MAX_ANIM_FRAMES; ++c) {
+            int opaque = 0;
+            int white_px = 0;
+            double luma_sum = 0.0;
+
+            for (int py = 0; py < fh; ++py) {
+                int y = r * fh + py;
+                for (int px = 0; px < fw; ++px) {
+                    Color col = pixels[y * img_w + (c * fw + px)];
+                    if (col.a > 16) {
+                        opaque++;
+                        float l = 0.299f * (float)col.r + 0.587f * (float)col.g + 0.114f * (float)col.b;
+                        luma_sum += (double)l;
+                        if (col.r > 225 && col.g > 225 && col.b > 225) {
+                            white_px++;
+                        }
+                    }
+                }
+            }
+
+            /* Reject empty / transparent cells and tiny debris cells */
+            if (opaque < 14) {
+                continue;
+            }
+
+            /* Reject pure-white baked hit-flash silhouette cells */
+            float avg_luma = (float)(luma_sum / (double)opaque);
+            float white_ratio = (float)white_px / (float)opaque;
+            if (white_ratio > 0.72f) {
+                continue;
+            }
+
+            /* Reject sudden brightness/size outlier frames in the same row */
+            if (base_luma < 0.0f) {
+                base_luma = avg_luma;
+                base_opaque = opaque;
+            } else {
+                if (fabsf(avg_luma - base_luma) > 42.0f) {
+                    continue;
+                }
+                if (opaque < (base_opaque / 2)) {
+                    continue;
+                }
+            }
+
+            row_cols[found++] = c;
+        }
+
+        if (found > best_count) {
+            best_count = found;
+            best_row = r;
+            for (int k = 0; k < found; ++k) {
+                best_cols[k] = row_cols[k];
+            }
+            /* Prefer the top animation row if it already has a clean >= 2 frame cycle */
+            if (r == 0 && found >= 2) {
+                break;
+            }
         }
     }
-    UnloadImageColors(pixels);
-    return pad;
+
+    if (best_row >= 0 && best_count > 0) {
+        out->frame_count = best_count;
+        for (int k = 0; k < best_count; ++k) {
+            out->col[k] = best_cols[k];
+            out->row[k] = best_row;
+        }
+    }
 }
 
 void assets_init(Assets *a) {
     memset(a, 0, sizeof(*a));
 
     for (int i = 0; i < TEX_COUNT; ++i) {
+        a->tex_anim[i].frame_w = 16;
+        a->tex_anim[i].frame_h = 16;
+        a->tex_anim[i].frame_count = 1;
+
         if (FileExists(k_texture_paths[i])) {
             Image img = LoadImage(k_texture_paths[i]);
             if (img.data != NULL) {
-                a->tex_bottom_pad[i] = detect_bottom_alpha_pad(img);
+                Color *pixels = LoadImageColors(img);
+                a->tex_bottom_pad[i] = detect_bottom_alpha_pad(pixels, img.width, img.height);
+
+                int fw = 0, fh = 0;
+                get_expected_cell_size((TextureAssetId)i, &fw, &fh);
+                detect_sprite_anim(pixels, img.width, img.height, fw, fh, &a->tex_anim[i]);
+
+                if (pixels) UnloadImageColors(pixels);
+
                 Texture2D tex = LoadTextureFromImage(img);
                 UnloadImage(img);
                 if (tex.id > 0) {
@@ -252,9 +539,7 @@ void assets_shutdown(Assets *a) {
 }
 
 bool assets_has_texture(const Assets *a, TextureAssetId id) {
-    if (!a || id < 0 || id >= TEX_COUNT) {
-        return false;
-    }
+    if (!a || id < 0 || id >= TEX_COUNT) return false;
     return a->tex_loaded[id];
 }
 
@@ -263,10 +548,16 @@ Texture2D assets_get_texture(const Assets *a, TextureAssetId id) {
 }
 
 int assets_get_bottom_pad(const Assets *a, TextureAssetId id) {
-    if (!a || id < 0 || id >= TEX_COUNT || !a->tex_loaded[id]) {
-        return 0;
-    }
+    if (!a || id < 0 || id >= TEX_COUNT || !a->tex_loaded[id]) return 0;
     return a->tex_bottom_pad[id];
+}
+
+const SpriteAnimMeta *assets_get_anim(const Assets *a, TextureAssetId id) {
+    static const SpriteAnimMeta k_fallback = { 16, 16, 1, { 0 }, { 0 } };
+    if (!a || id < 0 || id >= TEX_COUNT || !a->tex_loaded[id] || a->tex_anim[id].frame_count <= 0) {
+        return &k_fallback;
+    }
+    return &a->tex_anim[id];
 }
 
 void assets_draw_text(const Assets *a, const char *text, int x, int y, int font_size, Color color) {
@@ -303,1004 +594,940 @@ int assets_measure_text(const Assets *a, const char *text, int font_size) {
 '@
 
 # ------------------------------------------------------------------------------
-# 3. src/levels/level.h & src/levels/level.c (Boss Shutter Door + Sealed Portal)
+# 3. src/entities/player.h & src/entities/player.c (Player Death Animation + Safe Spikes)
 # ------------------------------------------------------------------------------
-Write-ProjectFile "src/levels/level.h" @'
-#ifndef LUMPER_LEVEL_H
-#define LUMPER_LEVEL_H
-
-#include "core/assets.h"
-#include "core/config.h"
-
-#include <raylib.h>
-#include <stdbool.h>
-#include <stdint.h>
-
-typedef enum TileType {
-    TILE_EMPTY = 0,
-    TILE_SOLID = 1,
-    TILE_ONEWAY = 2,
-    TILE_HAZARD = 3,
-    TILE_GOAL = 4,
-    TILE_SOLID_ACCENT = 5
-} TileType;
-
-typedef struct Level {
-    int id;
-    int biome;
-    char name[64];
-
-    int width;
-    int height;
-    int tile_size;
-
-    Vector2 spawn_p1;
-    Vector2 spawn_p2;
-
-    /* Boss Arena Door & Progression Lock */
-    int boss_door_x; /* tile column of boss shutter (-1 if none) */
-    bool boss_door_locked;
-    bool boss_defeated;
-
-    uint8_t tiles[LUMPER_MAX_LEVEL_H][LUMPER_MAX_LEVEL_W];
-} Level;
-
-bool level_load(Level *lvl, int level_id);
-TileType level_get_tile(const Level *lvl, int tx, int ty);
-bool level_is_solid(const Level *lvl, int tx, int ty);
-bool level_is_oneway(const Level *lvl, int tx, int ty);
-bool level_is_hazard(const Level *lvl, int tx, int ty);
-bool level_is_goal(const Level *lvl, int tx, int ty);
-
-float level_pixel_width(const Level *lvl);
-float level_pixel_height(const Level *lvl);
-
-void level_render(const Level *lvl, const Assets *assets, Vector2 cam_pos, float time_sec);
-
-#endif /* LUMPER_LEVEL_H */
-'@
-
-Write-ProjectFile "src/levels/level.c" @'
-#include "levels/level.h"
-
-#include <cJSON.h>
-#include <math.h>
-#include <stdio.h>
-#include <string.h>
-
-static uint8_t char_to_tile(char ch) {
-    switch (ch) {
-        case '#': return (uint8_t)TILE_SOLID;
-        case 'B': return (uint8_t)TILE_SOLID_ACCENT;
-        case '=': return (uint8_t)TILE_ONEWAY;
-        case '^': return (uint8_t)TILE_HAZARD;
-        case 'G': return (uint8_t)TILE_GOAL;
-        default:  return (uint8_t)TILE_EMPTY;
-    }
-}
-
-static void level_build_fallback(Level *lvl, int level_id) {
-    memset(lvl, 0, sizeof(*lvl));
-    lvl->id = level_id;
-    lvl->biome = level_id;
-    lvl->width = 96;
-    lvl->height = 20;
-    lvl->tile_size = LUMPER_TILE_SIZE;
-    lvl->boss_door_x = 66;
-    snprintf(lvl->name, sizeof(lvl->name), "FALLBACK SECTOR 0%d", level_id);
-
-    for (int x = 0; x < lvl->width; ++x) {
-        lvl->tiles[16][x] = TILE_SOLID;
-        lvl->tiles[17][x] = TILE_SOLID;
-        lvl->tiles[18][x] = TILE_SOLID;
-        lvl->tiles[19][x] = TILE_SOLID;
-    }
-    for (int y = 0; y < lvl->height; ++y) {
-        lvl->tiles[y][0] = TILE_SOLID;
-        lvl->tiles[y][lvl->width - 1] = TILE_SOLID;
-    }
-    lvl->tiles[14][lvl->width - 4] = TILE_GOAL;
-    lvl->tiles[15][lvl->width - 4] = TILE_GOAL;
-    lvl->spawn_p1 = (Vector2){ 48.0f, 200.0f };
-    lvl->spawn_p2 = (Vector2){ 72.0f, 200.0f };
-}
-
-bool level_load(Level *lvl, int level_id) {
-    char path[128];
-    snprintf(path, sizeof(path), "assets/levels/level_0%d.json", level_id);
-
-    if (!FileExists(path)) {
-        level_build_fallback(lvl, level_id);
-        return false;
-    }
-
-    char *raw = LoadFileText(path);
-    if (!raw) {
-        level_build_fallback(lvl, level_id);
-        return false;
-    }
-
-    cJSON *root = cJSON_Parse(raw);
-    UnloadFileText(raw);
-    if (!root) {
-        level_build_fallback(lvl, level_id);
-        return false;
-    }
-
-    memset(lvl, 0, sizeof(*lvl));
-    lvl->id = level_id;
-    lvl->biome = level_id;
-    lvl->tile_size = LUMPER_TILE_SIZE;
-    lvl->boss_door_x = 66;
-    lvl->boss_door_locked = false;
-    lvl->boss_defeated = false;
-
-    const cJSON *j_name = cJSON_GetObjectItemCaseSensitive(root, "name");
-    if (cJSON_IsString(j_name) && j_name->valuestring) {
-        strncpy(lvl->name, j_name->valuestring, sizeof(lvl->name) - 1);
-    } else {
-        snprintf(lvl->name, sizeof(lvl->name), "STAGE 0%d", level_id);
-    }
-
-    const cJSON *j_biome = cJSON_GetObjectItemCaseSensitive(root, "biome");
-    if (cJSON_IsNumber(j_biome)) {
-        lvl->biome = j_biome->valueint;
-    }
-
-    const cJSON *j_door = cJSON_GetObjectItemCaseSensitive(root, "boss_door_x");
-    if (cJSON_IsNumber(j_door)) {
-        lvl->boss_door_x = j_door->valueint;
-    }
-
-    const cJSON *j_w = cJSON_GetObjectItemCaseSensitive(root, "width");
-    const cJSON *j_h = cJSON_GetObjectItemCaseSensitive(root, "height");
-    lvl->width  = cJSON_IsNumber(j_w) ? j_w->valueint : 96;
-    lvl->height = cJSON_IsNumber(j_h) ? j_h->valueint : 20;
-
-    if (lvl->width > LUMPER_MAX_LEVEL_W)  lvl->width = LUMPER_MAX_LEVEL_W;
-    if (lvl->height > LUMPER_MAX_LEVEL_H) lvl->height = LUMPER_MAX_LEVEL_H;
-    if (lvl->width < 20)  lvl->width = 20;
-    if (lvl->height < 12) lvl->height = 12;
-
-    lvl->spawn_p1 = (Vector2){ 48.0f, 128.0f };
-    lvl->spawn_p2 = (Vector2){ 72.0f, 128.0f };
-
-    const cJSON *j_sp1 = cJSON_GetObjectItemCaseSensitive(root, "spawn_p1");
-    if (cJSON_IsArray(j_sp1) && cJSON_GetArraySize(j_sp1) >= 2) {
-        lvl->spawn_p1.x = (float)cJSON_GetArrayItem(j_sp1, 0)->valuedouble * (float)lvl->tile_size;
-        lvl->spawn_p1.y = (float)cJSON_GetArrayItem(j_sp1, 1)->valuedouble * (float)lvl->tile_size;
-    }
-
-    const cJSON *j_sp2 = cJSON_GetObjectItemCaseSensitive(root, "spawn_p2");
-    if (cJSON_IsArray(j_sp2) && cJSON_GetArraySize(j_sp2) >= 2) {
-        lvl->spawn_p2.x = (float)cJSON_GetArrayItem(j_sp2, 0)->valuedouble * (float)lvl->tile_size;
-        lvl->spawn_p2.y = (float)cJSON_GetArrayItem(j_sp2, 1)->valuedouble * (float)lvl->tile_size;
-    }
-
-    const cJSON *j_rows = cJSON_GetObjectItemCaseSensitive(root, "rows");
-    if (cJSON_IsArray(j_rows)) {
-        int row_count = cJSON_GetArraySize(j_rows);
-        if (row_count > lvl->height) row_count = lvl->height;
-        for (int y = 0; y < row_count; ++y) {
-            const cJSON *j_row = cJSON_GetArrayItem(j_rows, y);
-            if (!cJSON_IsString(j_row) || !j_row->valuestring) continue;
-            const char *s = j_row->valuestring;
-            size_t len = strlen(s);
-            for (int x = 0; x < lvl->width && (size_t)x < len; ++x) {
-                lvl->tiles[y][x] = char_to_tile(s[x]);
-            }
-        }
-    }
-
-    cJSON_Delete(root);
-    return true;
-}
-
-TileType level_get_tile(const Level *lvl, int tx, int ty) {
-    if (tx < 0 || tx >= lvl->width) {
-        return TILE_SOLID;
-    }
-    if (ty < 0) {
-        return TILE_EMPTY;
-    }
-    if (ty >= lvl->height) {
-        return TILE_EMPTY;
-    }
-    /* Locked Boss Shutter seals the entire column so players & bosses stay inside */
-    if (lvl->boss_door_locked && lvl->boss_door_x > 0 && tx == lvl->boss_door_x && ty < 16) {
-        return TILE_SOLID_ACCENT;
-    }
-    return (TileType)lvl->tiles[ty][tx];
-}
-
-bool level_is_solid(const Level *lvl, int tx, int ty) {
-    TileType t = level_get_tile(lvl, tx, ty);
-    return (t == TILE_SOLID || t == TILE_SOLID_ACCENT);
-}
-
-bool level_is_oneway(const Level *lvl, int tx, int ty) {
-    return level_get_tile(lvl, tx, ty) == TILE_ONEWAY;
-}
-
-bool level_is_hazard(const Level *lvl, int tx, int ty) {
-    return level_get_tile(lvl, tx, ty) == TILE_HAZARD;
-}
-
-bool level_is_goal(const Level *lvl, int tx, int ty) {
-    /* Exit Teleport Portal only activates once the Stage Boss is defeated! */
-    if (lvl->boss_door_x > 0 && !lvl->boss_defeated) {
-        return false;
-    }
-    return level_get_tile(lvl, tx, ty) == TILE_GOAL;
-}
-
-float level_pixel_width(const Level *lvl) {
-    return (float)(lvl->width * lvl->tile_size);
-}
-
-float level_pixel_height(const Level *lvl) {
-    return (float)(lvl->height * lvl->tile_size);
-}
-
-static void get_biome_palette(int biome,
-                              Color *sky_top, Color *sky_bot,
-                              Color *tile_tint, Color *accent_col,
-                              TextureAssetId *sheet_id) {
-    switch (biome) {
-        case 2: /* Iron Foundry */
-            *sky_top    = (Color){ 18, 10, 12, 255 };
-            *sky_bot    = (Color){ 56, 24, 16, 255 };
-            *tile_tint  = (Color){ 210, 160, 130, 255 };
-            *accent_col = (Color){ 255, 132, 48, 255 };
-            *sheet_id   = TEX_TILES_ROCK;
-            break;
-        case 3: /* Cryo-Bio Lab */
-            *sky_top    = (Color){ 6, 18, 24, 255 };
-            *sky_bot    = (Color){ 16, 52, 62, 255 };
-            *tile_tint  = (Color){ 150, 220, 235, 255 };
-            *accent_col = (Color){ 72, 245, 220, 255 };
-            *sheet_id   = TEX_TILES_MARBLE;
-            break;
-        case 4: /* Subterranean Bore */
-            *sky_top    = (Color){ 14, 10, 22, 255 };
-            *sky_bot    = (Color){ 40, 24, 54, 255 };
-            *tile_tint  = (Color){ 185, 155, 215, 255 };
-            *accent_col = (Color){ 210, 120, 255, 255 };
-            *sheet_id   = TEX_TILES_ROCK;
-            break;
-        case 5: /* Lumper Citadel */
-            *sky_top    = (Color){ 16, 6, 14, 255 };
-            *sky_bot    = (Color){ 54, 16, 30, 255 };
-            *tile_tint  = (Color){ 195, 170, 195, 255 };
-            *accent_col = (Color){ 255, 72, 105, 255 };
-            *sheet_id   = TEX_TILES_STONE;
-            break;
-        case 1:
-        default: /* Outpost Perimeter */
-            *sky_top    = (Color){ 8, 14, 26, 255 };
-            *sky_bot    = (Color){ 20, 38, 66, 255 };
-            *tile_tint  = (Color){ 165, 200, 230, 255 };
-            *accent_col = (Color){ 56, 189, 248, 255 };
-            *sheet_id   = TEX_TILES_STONE;
-            break;
-    }
-}
-
-void level_render(const Level *lvl, const Assets *assets, Vector2 cam_pos, float time_sec) {
-    Color sky_top, sky_bot, tile_tint, accent_col;
-    TextureAssetId sheet_id;
-    get_biome_palette(lvl->biome, &sky_top, &sky_bot, &tile_tint, &accent_col, &sheet_id);
-
-    DrawRectangleGradientV(0, 0, LUMPER_VIRTUAL_WIDTH, LUMPER_VIRTUAL_HEIGHT, sky_top, sky_bot);
-
-    int par_far = ((int)(cam_pos.x * 0.20f)) % 64;
-    for (int x = -par_far; x < LUMPER_VIRTUAL_WIDTH + 64; x += 64) {
-        int pillar_h = 70 + ((x + par_far) * 13 % 55);
-        DrawRectangle(x, LUMPER_VIRTUAL_HEIGHT - pillar_h, 28, pillar_h, Fade(accent_col, 0.08f));
-        DrawLine(x, LUMPER_VIRTUAL_HEIGHT - pillar_h, x, LUMPER_VIRTUAL_HEIGHT, Fade(accent_col, 0.16f));
-    }
-
-    int par_mid = ((int)(cam_pos.x * 0.45f)) % 40;
-    for (int x = -par_mid; x < LUMPER_VIRTUAL_WIDTH + 40; x += 40) {
-        DrawLine(x, 0, x, LUMPER_VIRTUAL_HEIGHT, Fade(WHITE, 0.04f));
-    }
-
-    int ts = lvl->tile_size;
-    int x0 = (int)floorf(cam_pos.x / (float)ts) - 1;
-    int x1 = (int)ceilf((cam_pos.x + (float)LUMPER_VIRTUAL_WIDTH) / (float)ts) + 1;
-    int y0 = (int)floorf(cam_pos.y / (float)ts) - 1;
-    int y1 = (int)ceilf((cam_pos.y + (float)LUMPER_VIRTUAL_HEIGHT) / (float)ts) + 1;
-
-    if (x0 < 0) x0 = 0;
-    if (y0 < 0) y0 = 0;
-    if (x1 >= lvl->width)  x1 = lvl->width - 1;
-    if (y1 >= lvl->height) y1 = lvl->height - 1;
-
-    bool has_sheet = assets_has_texture(assets, sheet_id);
-    Texture2D sheet = has_sheet ? assets_get_texture(assets, sheet_id) : (Texture2D){ 0 };
-
-    for (int ty = y0; ty <= y1; ++ty) {
-        for (int tx = x0; tx <= x1; ++tx) {
-            TileType t = (TileType)lvl->tiles[ty][tx];
-            if (t == TILE_EMPTY) continue;
-
-            float wx = (float)(tx * ts) - cam_pos.x;
-            float wy = (float)(ty * ts) - cam_pos.y;
-            int ix = (int)floorf(wx);
-            int iy = (int)floorf(wy);
-
-            if (t == TILE_SOLID || t == TILE_SOLID_ACCENT) {
-                bool solid_up    = level_is_solid(lvl, tx, ty - 1);
-                bool solid_left  = level_is_solid(lvl, tx - 1, ty);
-                bool solid_right = level_is_solid(lvl, tx + 1, ty);
-
-                if (has_sheet) {
-                    int sx = (t == TILE_SOLID_ACCENT) ? 36 : 18;
-                    int sy = (t == TILE_SOLID_ACCENT) ? 18 : (solid_up ? 18 : 0);
-                    Rectangle src = { (float)sx, (float)sy, 18.0f, 18.0f };
-                    Rectangle dst = { (float)ix, (float)iy, (float)ts, (float)ts };
-                    Color tint = (t == TILE_SOLID_ACCENT) ? accent_col : tile_tint;
-                    DrawTexturePro(sheet, src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, tint);
-                } else {
-                    Color fill = (t == TILE_SOLID_ACCENT) ? (Color){ 48, 64, 88, 255 } : (Color){ 32, 46, 66, 255 };
-                    DrawRectangle(ix, iy, ts, ts, fill);
-                    DrawRectangleLines(ix, iy, ts, ts, (Color){ 54, 78, 108, 255 });
-                }
-
-                if (!solid_up)    DrawRectangle(ix, iy, ts, 2, accent_col);
-                if (!solid_left)  DrawLine(ix, iy, ix, iy + ts - 1, Fade(accent_col, 0.55f));
-                if (!solid_right) DrawLine(ix + ts - 1, iy, ix + ts - 1, iy + ts - 1, Fade(accent_col, 0.55f));
-            } else if (t == TILE_ONEWAY) {
-                DrawRectangle(ix, iy, ts, 5, (Color){ 36, 52, 74, 240 });
-                DrawRectangle(ix, iy, ts, 2, (Color){ 110, 235, 255, 255 });
-                DrawLine(ix + 2, iy + 5, ix + 5, iy + 8, Fade(accent_col, 0.5f));
-                DrawLine(ix + ts - 3, iy + 5, ix + ts - 6, iy + 8, Fade(accent_col, 0.5f));
-            } else if (t == TILE_HAZARD) {
-                float glow = 0.65f + 0.35f * sinf(time_sec * 8.0f + (float)tx);
-                Color spk = (Color){ 255, 64, 84, 255 };
-                Color tip = Fade(GOLD, glow);
-                for (int s = 0; s < 2; ++s) {
-                    float bx = (float)(ix + s * 8);
-                    Vector2 p1 = { bx + 4.0f, (float)(iy + 2) };
-                    Vector2 p2 = { bx,        (float)(iy + ts) };
-                    Vector2 p3 = { bx + 8.0f, (float)(iy + ts) };
-                    DrawTriangle(p1, p2, p3, spk);
-                    DrawPixel((int)(bx + 4.0f), iy + 2, tip);
-                }
-                DrawRectangle(ix, iy + ts - 2, ts, 2, (Color){ 140, 20, 38, 255 });
-            } else if (t == TILE_GOAL) {
-                bool open = (lvl->boss_door_x <= 0 || lvl->boss_defeated);
-                float pulse = 0.5f + 0.5f * sinf(time_sec * 5.0f);
-                if (open) {
-                    DrawRectangle(ix + 2, iy, ts - 4, ts, Fade((Color){ 60, 255, 190, 255 }, 0.25f + 0.35f * pulse));
-                    DrawRectangleLines(ix + 1, iy, ts - 2, ts, (Color){ 90, 255, 210, 255 });
-                    DrawLine(ix + ts / 2, iy, ix + ts / 2, iy + ts, Fade(WHITE, 0.4f + 0.5f * pulse));
-                } else {
-                    /* Sealed exit portal until Boss is defeated */
-                    DrawRectangle(ix + 2, iy, ts - 4, ts, (Color){ 42, 18, 26, 175 });
-                    DrawRectangleLines(ix + 1, iy, ts - 2, ts, (Color){ 165, 50, 68, 210 });
-                }
-            }
-        }
-    }
-
-    /* Render Mega Man X Boss Shutter Door at lvl->boss_door_x */
-    if (lvl->boss_door_x > 0) {
-        int dx = (int)floorf((float)(lvl->boss_door_x * ts) - cam_pos.x);
-        if (dx >= -24 && dx <= LUMPER_VIRTUAL_WIDTH + 24) {
-            int top_y = (int)floorf((float)(3 * ts) - cam_pos.y);
-            int bot_y = (int)floorf((float)(16 * ts) - cam_pos.y);
-            int door_h = bot_y - top_y;
-            float pulse = 0.5f + 0.5f * sinf(time_sec * 8.0f);
-
-            if (lvl->boss_door_locked) {
-                /* Sealed Crimson Blast Shutter */
-                DrawRectangle(dx, top_y, ts, door_h, (Color){ 44, 16, 26, 245 });
-                DrawRectangleLines(dx, top_y, ts, door_h, (Color){ 255, 72, 95, 255 });
-                for (int sy = top_y + 8; sy < bot_y - 8; sy += 16) {
-                    DrawRectangle(dx + 3, sy, ts - 6, 6, Fade((Color){ 255, 75, 95, 255 }, 0.45f + 0.45f * pulse));
-                }
-                DrawLine(dx + ts - 1, top_y, dx + ts - 1, bot_y, GOLD);
-            } else {
-                /* Open Boss Gate Threshold */
-                Color gate_col = lvl->boss_defeated ? (Color){ 80, 255, 180, 255 } : (Color){ 255, 180, 60, 255 };
-                DrawRectangle(dx + 6, top_y, 4, door_h, Fade(gate_col, 0.14f + 0.10f * pulse));
-                DrawRectangle(dx, top_y, ts, 10, (Color){ 32, 42, 60, 255 });
-                DrawRectangleLines(dx, top_y, ts, 10, gate_col);
-                if (!lvl->boss_defeated) {
-                    assets_draw_text(assets, "BOSS", dx - 6, top_y - 11, 8, GOLD);
-                }
-            }
-        }
-    }
-}
-'@
-
-# ------------------------------------------------------------------------------
-# 4. src/entities/projectile.h & src/entities/projectile.c (adds Shockwave & Laser)
-# ------------------------------------------------------------------------------
-Write-ProjectFile "src/entities/projectile.h" @'
-#ifndef LUMPER_PROJECTILE_H
-#define LUMPER_PROJECTILE_H
-
-#include "core/assets.h"
-#include "levels/level.h"
-
-#include <raylib.h>
-#include <stdbool.h>
-
-#define MAX_PROJECTILES 80
-#define MAX_VFX_BURSTS  64
-#define MAX_POP_TEXTS   24
-
-typedef enum ProjectileKind {
-    PROJ_PLAYER_PELLET = 0,
-    PROJ_PLAYER_CHARGE1,
-    PROJ_PLAYER_CHARGE2,
-    PROJ_ENEMY_ORB,
-    PROJ_ENEMY_SHOCKWAVE,
-    PROJ_ENEMY_LASER
-} ProjectileKind;
-
-typedef enum VfxKind {
-    VFX_MUZZLE = 0,
-    VFX_IMPACT,
-    VFX_SPARKS,
-    VFX_EXPLOSION_SMALL,
-    VFX_EXPLOSION_BIG
-} VfxKind;
-
-typedef struct Projectile {
-    bool active;
-    ProjectileKind kind;
-    int owner_slot; /* 0/1 for players, -1 for enemies/bosses */
-    float x;
-    float y;
-    float vx;
-    float vy;
-    float w;
-    float h;
-    int damage;
-    float life;
-    float anim_time;
-    bool piercing_on_kill;
-} Projectile;
-
-typedef struct VfxBurst {
-    bool active;
-    VfxKind kind;
-    float x;
-    float y;
-    int facing;
-    float timer;
-    float duration;
-} VfxBurst;
-
-typedef struct PopText {
-    bool active;
-    char text[24];
-    float x;
-    float y;
-    float vy;
-    float timer;
-    float duration;
-    bool heavy;
-} PopText;
-
-typedef struct ProjectilePool {
-    Projectile items[MAX_PROJECTILES];
-    VfxBurst vfx[MAX_VFX_BURSTS];
-    PopText popups[MAX_POP_TEXTS];
-} ProjectilePool;
-
-void projectile_pool_init(ProjectilePool *pool);
-bool projectile_spawn(ProjectilePool *pool,
-                      ProjectileKind kind,
-                      int owner_slot,
-                      float x,
-                      float y,
-                      float vx,
-                      float vy);
-int projectile_count_by_owner(const ProjectilePool *pool, int owner_slot, bool pellets_only);
-void vfx_spawn(ProjectilePool *pool, VfxKind kind, float x, float y, int facing);
-void pop_text_spawn(ProjectilePool *pool, const char *text, float x, float y, bool heavy);
-
-void projectile_pool_update(ProjectilePool *pool, const Level *lvl, float dt);
-void projectile_pool_render(const ProjectilePool *pool, const Assets *assets, Vector2 cam_pos);
-
-#endif /* LUMPER_PROJECTILE_H */
-'@
-
-Write-ProjectFile "src/entities/projectile.c" @'
-#include "entities/projectile.h"
-
-#include <math.h>
-#include <string.h>
-
-void projectile_pool_init(ProjectilePool *pool) {
-    memset(pool, 0, sizeof(*pool));
-}
-
-bool projectile_spawn(ProjectilePool *pool,
-                      ProjectileKind kind,
-                      int owner_slot,
-                      float x,
-                      float y,
-                      float vx,
-                      float vy) {
-    for (int i = 0; i < MAX_PROJECTILES; ++i) {
-        if (!pool->items[i].active) {
-            Projectile *p = &pool->items[i];
-            memset(p, 0, sizeof(*p));
-            p->active = true;
-            p->kind = kind;
-            p->owner_slot = owner_slot;
-            p->vx = vx;
-            p->vy = vy;
-
-            switch (kind) {
-                case PROJ_PLAYER_CHARGE2:
-                    p->w = 22.0f;
-                    p->h = 14.0f;
-                    p->damage = 8;
-                    p->life = 1.15f;
-                    p->piercing_on_kill = true;
-                    break;
-                case PROJ_PLAYER_CHARGE1:
-                    p->w = 14.0f;
-                    p->h = 8.0f;
-                    p->damage = 3;
-                    p->life = 0.95f;
-                    break;
-                case PROJ_ENEMY_SHOCKWAVE:
-                    p->w = 14.0f;
-                    p->h = 12.0f;
-                    p->damage = 4;
-                    p->life = 2.40f;
-                    break;
-                case PROJ_ENEMY_LASER:
-                    p->w = 18.0f;
-                    p->h = 6.0f;
-                    p->damage = 4;
-                    p->life = 2.20f;
-                    break;
-                case PROJ_ENEMY_ORB:
-                    p->w = 7.0f;
-                    p->h = 7.0f;
-                    p->damage = 3;
-                    p->life = 2.40f;
-                    break;
-                case PROJ_PLAYER_PELLET:
-                default:
-                    p->w = 8.0f;
-                    p->h = 5.0f;
-                    p->damage = 1;
-                    p->life = 0.72f;
-                    break;
-            }
-
-            p->x = x - p->w * 0.5f;
-            p->y = y - p->h * 0.5f;
-            return true;
-        }
-    }
-    return false;
-}
-
-int projectile_count_by_owner(const ProjectilePool *pool, int owner_slot, bool pellets_only) {
-    int count = 0;
-    for (int i = 0; i < MAX_PROJECTILES; ++i) {
-        const Projectile *p = &pool->items[i];
-        if (!p->active || p->owner_slot != owner_slot) continue;
-        if (pellets_only && p->kind != PROJ_PLAYER_PELLET) continue;
-        count++;
-    }
-    return count;
-}
-
-void vfx_spawn(ProjectilePool *pool, VfxKind kind, float x, float y, int facing) {
-    for (int i = 0; i < MAX_VFX_BURSTS; ++i) {
-        if (!pool->vfx[i].active) {
-            VfxBurst *v = &pool->vfx[i];
-            v->active = true;
-            v->kind = kind;
-            v->x = x;
-            v->y = y;
-            v->facing = (facing < 0) ? -1 : 1;
-            v->timer = 0.0f;
-            switch (kind) {
-                case VFX_MUZZLE:          v->duration = 0.10f; break;
-                case VFX_IMPACT:          v->duration = 0.22f; break;
-                case VFX_SPARKS:          v->duration = 0.20f; break;
-                case VFX_EXPLOSION_SMALL: v->duration = 0.34f; break;
-                case VFX_EXPLOSION_BIG:   v->duration = 0.48f; break;
-                default:                  v->duration = 0.20f; break;
-            }
-            return;
-        }
-    }
-}
-
-void pop_text_spawn(ProjectilePool *pool, const char *text, float x, float y, bool heavy) {
-    if (!pool || !text) return;
-
-    int slot = -1;
-    for (int i = 0; i < MAX_POP_TEXTS; ++i) {
-        if (!pool->popups[i].active) {
-            slot = i;
-            break;
-        }
-    }
-    if (slot < 0) {
-        slot = 0;
-    }
-
-    PopText *pt = &pool->popups[slot];
-    memset(pt, 0, sizeof(*pt));
-    pt->active = true;
-    strncpy(pt->text, text, sizeof(pt->text) - 1);
-    pt->x = x;
-    pt->y = y;
-    pt->vy = heavy ? -46.0f : -34.0f;
-    pt->timer = 0.0f;
-    pt->duration = heavy ? 0.85f : 0.62f;
-    pt->heavy = heavy;
-}
-
-void projectile_pool_update(ProjectilePool *pool, const Level *lvl, float dt) {
-    const float ts = (float)lvl->tile_size;
-
-    for (int i = 0; i < MAX_PROJECTILES; ++i) {
-        Projectile *p = &pool->items[i];
-        if (!p->active) continue;
-
-        p->x += p->vx * dt;
-        p->y += p->vy * dt;
-        p->life -= dt;
-        p->anim_time += dt;
-
-        if (p->life <= 0.0f) {
-            p->active = false;
-            continue;
-        }
-
-        float cx = p->x + p->w * 0.5f;
-        float cy = p->y + p->h * 0.5f;
-        int tx = (int)floorf(cx / ts);
-        int ty = (int)floorf(cy / ts);
-        if (level_is_solid(lvl, tx, ty)) {
-            int dir = (p->vx >= 0.0f) ? 1 : -1;
-            vfx_spawn(pool, (p->kind == PROJ_PLAYER_CHARGE2) ? VFX_EXPLOSION_SMALL : VFX_IMPACT, cx, cy, dir);
-            p->active = false;
-        }
-    }
-
-    for (int i = 0; i < MAX_VFX_BURSTS; ++i) {
-        VfxBurst *v = &pool->vfx[i];
-        if (!v->active) continue;
-        v->timer += dt;
-        if (v->timer >= v->duration) {
-            v->active = false;
-        }
-    }
-
-    for (int i = 0; i < MAX_POP_TEXTS; ++i) {
-        PopText *pt = &pool->popups[i];
-        if (!pt->active) continue;
-        pt->timer += dt;
-        pt->y += pt->vy * dt;
-        pt->vy *= 0.90f;
-        if (pt->timer >= pt->duration) {
-            pt->active = false;
-        }
-    }
-}
-
-void projectile_pool_render(const ProjectilePool *pool, const Assets *assets, Vector2 cam_pos) {
-    /* 1. Active Projectiles */
-    for (int i = 0; i < MAX_PROJECTILES; ++i) {
-        const Projectile *p = &pool->items[i];
-        if (!p->active) continue;
-
-        float sx = p->x - cam_pos.x;
-        float sy = p->y - cam_pos.y;
-        int dir = (p->vx < 0.0f) ? -1 : 1;
-
-        if (p->kind == PROJ_PLAYER_CHARGE2) {
-            float pulse = 0.85f + 0.15f * sinf(p->anim_time * 42.0f);
-            float cx = sx + p->w * 0.5f;
-            float cy = sy + p->h * 0.5f;
-
-            DrawEllipse((int)cx, (int)cy, 14.0f * pulse, 9.0f * pulse, Fade((Color){ 56, 220, 255, 255 }, 0.45f));
-            DrawEllipse((int)(cx - (float)dir * 4.0f), (int)cy, 11.0f, 6.5f, (Color){ 90, 235, 255, 240 });
-            DrawEllipse((int)(cx + (float)dir * 2.0f), (int)cy, 8.0f, 4.5f, WHITE);
-
-            if (assets_has_texture(assets, TEX_PROJ_RPG)) {
-                Texture2D tex = assets_get_texture(assets, TEX_PROJ_RPG);
-                int f = ((int)(p->anim_time * 18.0f)) % 3;
-                Rectangle src = { (float)(f * 16), 0.0f, (dir < 0) ? -16.0f : 16.0f, 16.0f };
-                Rectangle dst = { floorf(cx - 10.0f), floorf(cy - 8.0f), 20.0f, 16.0f };
-                DrawTexturePro(tex, src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, (Color){ 160, 250, 255, 255 });
-            }
-        } else if (p->kind == PROJ_PLAYER_CHARGE1) {
-            float cx = sx + p->w * 0.5f;
-            float cy = sy + p->h * 0.5f;
-            DrawEllipse((int)cx, (int)cy, 9.0f, 5.5f, Fade((Color){ 64, 210, 255, 255 }, 0.55f));
-            DrawEllipse((int)cx, (int)cy, 6.5f, 3.5f, (Color){ 255, 240, 120, 255 });
-            DrawEllipse((int)(cx + (float)dir * 1.5f), (int)cy, 4.0f, 2.0f, WHITE);
-        } else if (p->kind == PROJ_ENEMY_SHOCKWAVE) {
-            float pulse = 0.8f + 0.2f * sinf(p->anim_time * 32.0f);
-            DrawRectangle((int)sx, (int)(sy + 2.0f), (int)p->w, (int)(p->h - 2.0f), Fade((Color){ 255, 110, 40, 255 }, 0.75f * pulse));
-            DrawTriangle(
-                (Vector2){ sx + p->w * 0.5f, sy - 2.0f },
-                (Vector2){ sx, sy + p->h },
-                (Vector2){ sx + p->w, sy + p->h },
-                (Color){ 255, 215, 70, 255 }
-            );
-            DrawRectangle((int)sx + 3, (int)sy + 6, (int)p->w - 6, 4, WHITE);
-        } else if (p->kind == PROJ_ENEMY_LASER) {
-            DrawRectangle((int)sx - 1, (int)sy - 1, (int)p->w + 2, (int)p->h + 2, Fade((Color){ 255, 50, 90, 255 }, 0.55f));
-            DrawRectangle((int)sx, (int)sy, (int)p->w, (int)p->h, (Color){ 255, 70, 105, 255 });
-            DrawRectangle((int)sx + 2, (int)sy + 2, (int)p->w - 4, 2, WHITE);
-        } else if (p->kind == PROJ_ENEMY_ORB) {
-            float cx = sx + p->w * 0.5f;
-            float cy = sy + p->h * 0.5f;
-            DrawCircle((int)cx, (int)cy, 4.5f, Fade((Color){ 255, 65, 85, 255 }, 0.50f));
-            DrawCircle((int)cx, (int)cy, 3.0f, (Color){ 255, 110, 80, 255 });
-            DrawCircle((int)cx, (int)cy, 1.5f, (Color){ 255, 245, 200, 255 });
-        } else {
-            if (assets_has_texture(assets, TEX_PROJ_BULLETS)) {
-                Texture2D tex = assets_get_texture(assets, TEX_PROJ_BULLETS);
-                int f = ((int)(p->anim_time * 18.0f)) % 3;
-                Rectangle src = { (float)(f * 8), 0.0f, (dir < 0) ? -8.0f : 8.0f, 8.0f };
-                Rectangle dst = { floorf(sx - 1.0f), floorf(sy - 1.5f), 10.0f, 8.0f };
-                DrawTexturePro(tex, src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, (Color){ 255, 240, 110, 255 });
-            } else {
-                DrawRectangle((int)sx, (int)sy, (int)p->w, (int)p->h, GOLD);
-                DrawRectangle((int)sx + 1, (int)sy + 1, (int)p->w - 2, (int)p->h - 2, WHITE);
-            }
-        }
-    }
-
-    /* 2. Transient Combat VFX Bursts */
-    for (int i = 0; i < MAX_VFX_BURSTS; ++i) {
-        const VfxBurst *v = &pool->vfx[i];
-        if (!v->active) continue;
-
-        float t = v->timer / v->duration;
-        if (t > 0.999f) t = 0.999f;
-        float sx = v->x - cam_pos.x;
-        float sy = v->y - cam_pos.y;
-
-        TextureAssetId tid = TEX_VFX_BULLET_IMPACTS;
-        int frames = 10;
-        int fw = 8;
-        int fh = 8;
-        float draw_sz = 12.0f;
-        Color tint = WHITE;
-
-        switch (v->kind) {
-            case VFX_MUZZLE:
-                tid = TEX_VFX_MUZZLE_FLASHES;
-                frames = 4; fw = 8; fh = 8; draw_sz = 12.0f;
-                tint = (Color){ 255, 245, 160, 255 };
-                break;
-            case VFX_IMPACT:
-                tid = TEX_VFX_BULLET_IMPACTS;
-                frames = 10; fw = 8; fh = 8; draw_sz = 12.0f;
-                break;
-            case VFX_SPARKS:
-                tid = TEX_VFX_HIT_SPARKS;
-                frames = 6; fw = 8; fh = 8; draw_sz = 16.0f;
-                tint = (Color){ 120, 245, 255, 255 };
-                break;
-            case VFX_EXPLOSION_SMALL:
-                tid = TEX_VFX_EXPLOSION_SMALL;
-                frames = 9; fw = 24; fh = 24; draw_sz = 26.0f;
-                break;
-            case VFX_EXPLOSION_BIG:
-                tid = TEX_VFX_EXPLOSION_BIG;
-                frames = 11; fw = 32; fh = 32; draw_sz = 40.0f;
-                break;
-            default:
-                break;
-        }
-
-        if (assets_has_texture(assets, tid)) {
-            Texture2D tex = assets_get_texture(assets, tid);
-            int f = (int)(t * (float)frames);
-            if (f >= frames) f = frames - 1;
-            Rectangle src = {
-                (float)(f * fw),
-                0.0f,
-                (v->facing < 0) ? -(float)fw : (float)fw,
-                (float)fh
-            };
-            Rectangle dst = {
-                floorf(sx - draw_sz * 0.5f),
-                floorf(sy - draw_sz * 0.5f),
-                draw_sz,
-                draw_sz
-            };
-            DrawTexturePro(tex, src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, tint);
-        } else {
-            DrawCircle((int)sx, (int)sy, (draw_sz * 0.35f) * (1.0f - t), Fade(GOLD, 1.0f - t));
-        }
-    }
-
-    /* 3. Flashing Arcade Kill Callout Texts */
-    static const Color k_heavy_flash[4] = {
-        { 255, 230,  60, 255 },
-        { 255, 255, 255, 255 },
-        {  72, 245, 255, 255 },
-        { 255,  72, 115, 255 }
-    };
-    static const Color k_light_flash[2] = {
-        { 255, 240, 110, 255 },
-        { 255, 255, 255, 255 }
-    };
-
-    for (int i = 0; i < MAX_POP_TEXTS; ++i) {
-        const PopText *pt = &pool->popups[i];
-        if (!pt->active) continue;
-
-        float t = pt->timer / pt->duration;
-        float alpha = (t < 0.72f) ? 1.0f : (1.0f - (t - 0.72f) / 0.28f);
-        if (alpha < 0.0f) alpha = 0.0f;
-
-        int font_sz = pt->heavy ? 12 : 10;
-        int tw = assets_measure_text(assets, pt->text, font_sz);
-        int jx = (pt->heavy && pt->timer < 0.12f) ? GetRandomValue(-1, 1) : 0;
-        int jy = (pt->heavy && pt->timer < 0.12f) ? GetRandomValue(-1, 1) : 0;
-        int px = (int)floorf(pt->x - cam_pos.x) - tw / 2 + jx;
-        int py = (int)floorf(pt->y - cam_pos.y) + jy;
-
-        Color fg = pt->heavy
-                       ? k_heavy_flash[((int)(pt->timer * 26.0f)) % 4]
-                       : k_light_flash[((int)(pt->timer * 20.0f)) % 2];
-        Color outline = Fade(BLACK, alpha);
-        Color main_col = Fade(fg, alpha);
-
-        assets_draw_text(assets, pt->text, px - 1, py,     font_sz, outline);
-        assets_draw_text(assets, pt->text, px + 1, py,     font_sz, outline);
-        assets_draw_text(assets, pt->text, px,     py - 1, font_sz, outline);
-        assets_draw_text(assets, pt->text, px,     py + 1, font_sz, outline);
-        assets_draw_text(assets, pt->text, px,     py,     font_sz, main_col);
-    }
-}
-'@
-
-# ------------------------------------------------------------------------------
-# 5. src/entities/enemy.h (Full 5-Enemy Roster, Pickups & All 5 Stage Bosses)
-# ------------------------------------------------------------------------------
-Write-ProjectFile "src/entities/enemy.h" @'
-#ifndef LUMPER_ENEMY_H
-#define LUMPER_ENEMY_H
+Write-ProjectFile "src/entities/player.h" @'
+#ifndef LUMPER_PLAYER_H
+#define LUMPER_PLAYER_H
 
 #include "audio/audio.h"
 #include "core/assets.h"
-#include "core/config.h"
-#include "entities/player.h"
 #include "entities/projectile.h"
 #include "input/input.h"
 #include "levels/level.h"
 #include "physics/physics.h"
 #include "render/renderer.h"
-#include "render/shaders.h"
 
 #include <raylib.h>
 #include <stdbool.h>
+#include <stdint.h>
 
-#define MAX_ENEMIES 28
-#define MAX_PICKUPS 16
+#define PLAYER_MAX_AFTERIMAGES 6
+#define PLAYER_MAX_DUST        12
+#define PLAYER_DEATH_ORBS      16
+#define PLAYER_DEATH_DURATION  1.15f
 
-typedef enum EnemyKind {
-    ENEMY_WASP = 0,   /* 1 HP hovering patrol shooter */
-    ENEMY_SPIDER,     /* 3 HP grounded patrol mech */
-    ENEMY_SCARAB,     /* 3 HP Mettaur-style front-shielded mech */
-    ENEMY_HORNET,     /* 2 HP swooping dive-bomber */
-    ENEMY_ALIEN       /* 3 HP agile running/jumping bio-hunter */
-} EnemyKind;
+#define PLAYER_CHARGE_T1_SEC   0.45f
+#define PLAYER_CHARGE_T2_SEC   1.10f
 
-typedef enum BossType {
-    BOSS_NONE = 0,
-    BOSS_ARACHNID,    /* Stage 01: Aegis Arachnid */
-    BOSS_FURNACE,     /* Stage 02: Furnace Scarab */
-    BOSS_SENTINEL,    /* Stage 03: Cryo Sentinel */
-    BOSS_DRILL_TITAN, /* Stage 04: 120px Bore Titan Mk-IV */
-    BOSS_OVERLORD     /* Stage 05: Centipede Overlord */
-} BossType;
+typedef enum PlayerAnimState {
+    PANIM_IDLE = 0,
+    PANIM_RUN,
+    PANIM_JUMP,
+    PANIM_FALL,
+    PANIM_WALL_SLIDE,
+    PANIM_DASH,
+    PANIM_HURT,
+    PANIM_DEATH
+} PlayerAnimState;
 
-typedef enum BossPhase {
-    BOSS_STATE_DORMANT = 0,
-    BOSS_STATE_INTRO,
-    BOSS_STATE_ACTIVE,
-    BOSS_STATE_DYING,
-    BOSS_STATE_DEFEATED
-} BossPhase;
-
-typedef struct Enemy {
+typedef struct DashGhost {
     bool active;
-    EnemyKind kind;
-    PhysicsBody body;
-
-    int hp;
-    int max_hp;
+    float x;
+    float y;
     int facing;
-
-    float home_x;
-    float home_y;
-    float patrol_span;
-    float anim_time;
-    float fire_timer;
-    float ai_timer;
-    float hit_flash_timer;
-
-    /* Archetype-specific flags */
-    bool shielded;
-    int ai_substate;
-} Enemy;
-
-typedef struct EnergyPickup {
-    bool active;
-    PhysicsBody body;
     float life;
-    float anim_time;
-} EnergyPickup;
+    float max_life;
+} DashGhost;
 
-typedef struct Boss {
-    BossType type;
-    BossPhase state;
-    char name[32];
+typedef struct DustBurst {
+    bool active;
+    float x;
+    float y;
+    float vx;
+    float vy;
+    float timer;
+    float duration;
+    int facing;
+} DustBurst;
+
+typedef struct DeathOrb {
+    bool active;
+    float x;
+    float y;
+    float vx;
+    float vy;
+    float radius;
+} DeathOrb;
+
+typedef struct Player {
+    int slot; /* 0 = P1 Cyan, 1 = P2 Crimson */
     PhysicsBody body;
+    Color tint;
 
     int hp;
     int max_hp;
     int facing;
-    bool shielded;
 
-    float arena_min_x;
-    float arena_max_x;
-    float home_x;
-    float home_y;
+    /* Mega Man X Movement Timers */
+    float coyote_timer;
+    float jump_buffer_timer;
+    float wall_coyote_timer;
+    int last_wall_dir;
+    float wall_jump_lock_timer;
+    bool wall_sliding;
+    int wall_slide_dir;
 
-    float state_timer;
-    float action_timer;
-    float anim_time;
-    float hit_flash_timer;
-    float death_blast_timer;
-    int pattern_step;
-} Boss;
+    /* Dash & Air-Dash */
+    bool is_dashing;
+    bool is_air_dashing;
+    bool air_dash_available;
+    bool dash_jumping;
+    float dash_timer;
+    float dash_cooldown_timer;
+    int dash_dir;
+    float drop_oneway_timer;
 
-typedef struct EnemyPool {
-    Enemy items[MAX_ENEMIES];
-    EnergyPickup pickups[MAX_PICKUPS];
-    Boss boss;
-} EnemyPool;
+    /* Buster & 2-Tier Charge Shot */
+    float fire_cooldown;
+    float charge_time;
+    int charge_tier;
+    float shoot_flash_timer;
 
-void enemy_pool_init(EnemyPool *pool);
-void enemy_pool_populate_level(EnemyPool *pool, const Level *lvl);
+    /* Damage, Death Animation & Respawn */
+    float invuln_timer;
+    float hurt_lock_timer;
+    Vector2 safe_pos;
+    bool reached_goal;
+    bool dead;
+    bool death_fx_started;
+    float death_timer;
+    DeathOrb death_orbs[PLAYER_DEATH_ORBS];
 
-void enemy_pool_update(EnemyPool *pool,
-                       Level *lvl,
-                       Player players[LUMPER_MAX_PLAYERS],
-                       int active_players,
-                       ProjectilePool *proj,
-                       const AudioSystem *audio,
-                       Renderer *renderer,
-                       ShaderSystem *shaders,
-                       const InputState *p1_in,
-                       Vector2 cam_pos,
-                       bool online_mode,
-                       float dt);
+    /* Animation & VFX */
+    PlayerAnimState anim;
+    float anim_timer;
+    float ghost_spawn_timer;
+    float wall_dust_timer;
+    DashGhost ghosts[PLAYER_MAX_AFTERIMAGES];
+    DustBurst dust[PLAYER_MAX_DUST];
+} Player;
 
-void enemy_pool_render(const EnemyPool *pool, const Assets *assets, Vector2 cam_pos);
+void player_init(Player *p, int slot, Vector2 spawn_pos);
+void player_kill(Player *p, ProjectilePool *proj, const AudioSystem *audio,
+                 Renderer *renderer, const InputState *in);
+bool player_death_anim_done(const Player *p);
 
-#endif /* LUMPER_ENEMY_H */
+void player_apply_damage(Player *p,
+                         int dmg,
+                         float knock_dir,
+                         const AudioSystem *audio,
+                         Renderer *renderer,
+                         const InputState *in);
+void player_update(Player *p,
+                   const InputState *in,
+                   const Level *lvl,
+                   ProjectilePool *proj,
+                   const AudioSystem *audio,
+                   Renderer *renderer,
+                   bool accept_input,
+                   float dt);
+void player_render(const Player *p, const Assets *assets, Vector2 cam_pos);
+
+#endif /* LUMPER_PLAYER_H */
+'@
+
+Write-ProjectFile "src/entities/player.c" @'
+#include "entities/player.h"
+
+#include <math.h>
+#include <string.h>
+
+/* Mega Man X Movement Tuning */
+#define P_HITBOX_W           12.0f
+#define P_HITBOX_H           20.0f
+#define P_GRAVITY            880.0f
+#define P_MAX_FALL           350.0f
+#define P_RUN_SPEED          134.0f
+#define P_DASH_JUMP_SPEED    222.0f
+#define P_GROUND_ACCEL       1650.0f
+#define P_GROUND_DECEL       1850.0f
+#define P_AIR_ACCEL          1550.0f
+#define P_AIR_DECEL          420.0f
+
+#define P_JUMP_VEL           -325.0f
+#define P_JUMP_CUT_MULT      0.45f
+#define P_COYOTE_SEC         0.09f
+#define P_JUMP_BUFFER_SEC    0.10f
+
+#define P_WALL_SLIDE_SPEED   50.0f
+#define P_WALL_COYOTE_SEC    0.10f
+#define P_WALL_JUMP_VX       148.0f
+#define P_WALL_DASH_JUMP_VX  242.0f
+#define P_WALL_JUMP_VY       -318.0f
+#define P_WALL_JUMP_LOCK     0.075f
+
+#define P_DASH_SPEED         278.0f
+#define P_DASH_DURATION      0.22f
+#define P_AIR_DASH_DURATION  0.16f
+#define P_DASH_COOLDOWN      0.13f
+
+#define P_PELLET_SPEED       395.0f
+#define P_CHARGE1_SPEED      365.0f
+#define P_CHARGE2_SPEED      340.0f
+#define P_FIRE_COOLDOWN      0.11f
+
+static float approach(float val, float target, float delta) {
+    if (val < target) {
+        val += delta;
+        return (val > target) ? target : val;
+    }
+    if (val > target) {
+        val -= delta;
+        return (val < target) ? target : val;
+    }
+    return target;
+}
+
+static void spawn_dust(Player *p, float x, float y, float vx, float vy, int facing) {
+    for (int i = 0; i < PLAYER_MAX_DUST; ++i) {
+        if (!p->dust[i].active) {
+            p->dust[i].active = true;
+            p->dust[i].x = x;
+            p->dust[i].y = y;
+            p->dust[i].vx = vx;
+            p->dust[i].vy = vy;
+            p->dust[i].timer = 0.0f;
+            p->dust[i].duration = 0.24f;
+            p->dust[i].facing = facing;
+            return;
+        }
+    }
+}
+
+static void spawn_ghost(Player *p) {
+    for (int i = 0; i < PLAYER_MAX_AFTERIMAGES; ++i) {
+        if (!p->ghosts[i].active) {
+            p->ghosts[i].active = true;
+            p->ghosts[i].x = p->body.x;
+            p->ghosts[i].y = p->body.y;
+            p->ghosts[i].facing = p->facing;
+            p->ghosts[i].life = 0.16f;
+            p->ghosts[i].max_life = 0.16f;
+            return;
+        }
+    }
+}
+
+static void spawn_death_orbs(Player *p) {
+    float cx = p->body.x + p->body.w * 0.5f;
+    float cy = p->body.y + p->body.h * 0.5f;
+
+    /* Classic Mega Man X dual-ring 16-orb radial plasma burst */
+    for (int i = 0; i < PLAYER_DEATH_ORBS; ++i) {
+        bool outer = (i < 8);
+        int idx = i % 8;
+        float angle = ((float)idx / 8.0f) * 6.2831853f + (outer ? 0.0f : 0.392699f);
+        float speed = outer ? 115.0f : 62.0f;
+
+        p->death_orbs[i].active = true;
+        p->death_orbs[i].x = cx;
+        p->death_orbs[i].y = cy;
+        p->death_orbs[i].vx = cosf(angle) * speed;
+        p->death_orbs[i].vy = sinf(angle) * speed;
+        p->death_orbs[i].radius = outer ? 4.2f : 3.2f;
+    }
+}
+
+void player_kill(Player *p, ProjectilePool *proj, const AudioSystem *audio,
+                 Renderer *renderer, const InputState *in) {
+    if (!p || p->death_fx_started) return;
+
+    p->hp = 0;
+    p->dead = true;
+    p->death_fx_started = true;
+    p->death_timer = 0.0f;
+    p->anim = PANIM_DEATH;
+    p->invuln_timer = 0.0f;
+    p->hurt_lock_timer = 0.0f;
+    p->is_dashing = false;
+    p->is_air_dashing = false;
+    p->wall_sliding = false;
+    p->charge_time = 0.0f;
+    p->charge_tier = 0;
+    p->body.vx = 0.0f;
+    p->body.vy = 0.0f;
+
+    spawn_death_orbs(p);
+
+    if (proj) {
+        vfx_spawn(proj, VFX_EXPLOSION_BIG, p->body.x + p->body.w * 0.5f, p->body.y + p->body.h * 0.5f, p->facing);
+    }
+
+    /* Reset any stacked shake first, then apply one clean controlled impact jolt */
+    renderer_reset_shake(renderer);
+    renderer_add_shake(renderer, 2.2f, 0.16f);
+    audio_play_sfx(audio, SFX_EXPLOSION_BIG);
+    if (in) {
+        input_trigger_rumble(in, 0.65f, 0.65f, 0.18f);
+    }
+}
+
+bool player_death_anim_done(const Player *p) {
+    return (p != NULL && p->dead && p->death_fx_started && p->death_timer >= PLAYER_DEATH_DURATION);
+}
+
+static void fire_buster_shot(Player *p,
+                             ProjectilePool *proj,
+                             ProjectileKind kind,
+                             const AudioSystem *audio,
+                             Renderer *renderer,
+                             const InputState *in) {
+    if (!proj) return;
+
+    int aim_dir = p->wall_sliding ? (-p->wall_slide_dir) : p->facing;
+    float muzzle_x = (aim_dir > 0) ? (p->body.x + p->body.w + 4.0f) : (p->body.x - 4.0f);
+    float muzzle_y = p->body.y + 9.0f;
+
+    float speed = P_PELLET_SPEED;
+    if (kind == PROJ_PLAYER_CHARGE1) speed = P_CHARGE1_SPEED;
+    else if (kind == PROJ_PLAYER_CHARGE2) speed = P_CHARGE2_SPEED;
+
+    if (projectile_spawn(proj, kind, p->slot, muzzle_x, muzzle_y, (float)aim_dir * speed, 0.0f)) {
+        vfx_spawn(proj, VFX_MUZZLE, muzzle_x, muzzle_y, aim_dir);
+        p->fire_cooldown = P_FIRE_COOLDOWN;
+        p->shoot_flash_timer = 0.12f;
+
+        if (kind == PROJ_PLAYER_CHARGE2) {
+            audio_play_sfx_pitch(audio, SFX_CHARGE_SHOT, 0.92f, 0.92f);
+            renderer_add_shake(renderer, 2.6f, 0.11f);
+            if (in) input_trigger_rumble(in, 0.55f, 0.70f, 0.11f);
+        } else if (kind == PROJ_PLAYER_CHARGE1) {
+            audio_play_sfx_pitch(audio, SFX_CHARGE_SHOT, 1.18f, 0.78f);
+            renderer_add_shake(renderer, 1.4f, 0.07f);
+            if (in) input_trigger_rumble(in, 0.25f, 0.42f, 0.06f);
+        } else {
+            audio_play_sfx_pitch(audio, SFX_BUSTER_SHOT, 1.0f + (float)GetRandomValue(-4, 4) * 0.015f, 0.65f);
+            if (in) input_trigger_rumble(in, 0.08f, 0.18f, 0.03f);
+        }
+    }
+}
+
+void player_apply_damage(Player *p,
+                         int dmg,
+                         float knock_dir,
+                         const AudioSystem *audio,
+                         Renderer *renderer,
+                         const InputState *in) {
+    if (p->invuln_timer > 0.0f || p->dead) {
+        return;
+    }
+
+    p->hp -= dmg;
+    if (p->hp <= 0) {
+        p->hp = 0;
+        p->dead = true;
+        p->body.vx = 0.0f;
+        p->body.vy = 0.0f;
+        return; /* player_kill() launches the death animation & controlled VFX */
+    }
+
+    p->invuln_timer = 1.15f;
+    p->hurt_lock_timer = 0.20f;
+    p->is_dashing = false;
+    p->is_air_dashing = false;
+    p->wall_sliding = false;
+    p->body.vx = knock_dir * 110.0f;
+    p->body.vy = -205.0f;
+
+    audio_play_sfx(audio, SFX_PLAYER_HURT);
+    renderer_add_shake(renderer, 2.0f, 0.10f);
+    if (in) {
+        input_trigger_rumble(in, 0.45f, 0.55f, 0.11f);
+    }
+}
+
+void player_init(Player *p, int slot, Vector2 spawn_pos) {
+    memset(p, 0, sizeof(*p));
+    p->slot = slot;
+    p->body.x = spawn_pos.x;
+    p->body.y = spawn_pos.y;
+    p->body.w = P_HITBOX_W;
+    p->body.h = P_HITBOX_H;
+
+    p->tint = (slot == 0) ? (Color){ 95, 225, 255, 255 } : (Color){ 255, 115, 130, 255 };
+    p->hp = 28;
+    p->max_hp = 28;
+    p->facing = 1;
+    p->air_dash_available = true;
+    p->safe_pos = spawn_pos;
+}
+
+void player_update(Player *p,
+                   const InputState *in,
+                   const Level *lvl,
+                   ProjectilePool *proj,
+                   const AudioSystem *audio,
+                   Renderer *renderer,
+                   bool accept_input,
+                   float dt) {
+    for (int i = 0; i < PLAYER_MAX_AFTERIMAGES; ++i) {
+        if (p->ghosts[i].active) {
+            p->ghosts[i].life -= dt;
+            if (p->ghosts[i].life <= 0.0f) p->ghosts[i].active = false;
+        }
+    }
+    for (int i = 0; i < PLAYER_MAX_DUST; ++i) {
+        if (p->dust[i].active) {
+            p->dust[i].x += p->dust[i].vx * dt;
+            p->dust[i].y += p->dust[i].vy * dt;
+            p->dust[i].timer += dt;
+            if (p->dust[i].timer >= p->dust[i].duration) p->dust[i].active = false;
+        }
+    }
+
+    /* Player Death Animation Sequence (physics halted cleanly so hazards never loop) */
+    if (p->dead) {
+        if (!p->death_fx_started) {
+            player_kill(p, proj, audio, renderer, in);
+        }
+        p->death_timer += dt;
+        p->anim_timer += dt;
+        p->anim = PANIM_DEATH;
+
+        /* Start radial plasma orbs right as the death sprite finishes disintegrating */
+        if (p->death_timer >= 0.22f) {
+            for (int i = 0; i < PLAYER_DEATH_ORBS; ++i) {
+                if (p->death_orbs[i].active) {
+                    p->death_orbs[i].x += p->death_orbs[i].vx * dt;
+                    p->death_orbs[i].y += p->death_orbs[i].vy * dt;
+                }
+            }
+        }
+        return;
+    }
+
+    if (p->coyote_timer > 0.0f)         p->coyote_timer -= dt;
+    if (p->jump_buffer_timer > 0.0f)    p->jump_buffer_timer -= dt;
+    if (p->wall_coyote_timer > 0.0f)    p->wall_coyote_timer -= dt;
+    if (p->wall_jump_lock_timer > 0.0f) p->wall_jump_lock_timer -= dt;
+    if (p->dash_cooldown_timer > 0.0f)  p->dash_cooldown_timer -= dt;
+    if (p->drop_oneway_timer > 0.0f)    p->drop_oneway_timer -= dt;
+    if (p->invuln_timer > 0.0f)         p->invuln_timer -= dt;
+    if (p->hurt_lock_timer > 0.0f)      p->hurt_lock_timer -= dt;
+    if (p->fire_cooldown > 0.0f)        p->fire_cooldown -= dt;
+    if (p->shoot_flash_timer > 0.0f)    p->shoot_flash_timer -= dt;
+
+    bool prev_on_ground = p->body.on_ground;
+
+    float move_x = 0.0f;
+    bool hold_down = false;
+    bool jump_pressed = false;
+    bool jump_released = false;
+    bool dash_pressed = false;
+    bool dash_held = false;
+    bool shoot_pressed = false;
+    bool shoot_held = false;
+    bool shoot_released = false;
+
+    if (accept_input && in != NULL && p->hurt_lock_timer <= 0.0f) {
+        if (input_is_down(in, INPUT_LEFT))  move_x -= 1.0f;
+        if (input_is_down(in, INPUT_RIGHT)) move_x += 1.0f;
+        hold_down      = input_is_down(in, INPUT_DOWN);
+        jump_pressed   = input_is_pressed(in, INPUT_JUMP);
+        jump_released  = input_is_released(in, INPUT_JUMP);
+        dash_pressed   = input_is_pressed(in, INPUT_DASH);
+        dash_held      = input_is_down(in, INPUT_DASH);
+        shoot_pressed  = input_is_pressed(in, INPUT_SHOOT);
+        shoot_held     = input_is_down(in, INPUT_SHOOT);
+        shoot_released = input_is_released(in, INPUT_SHOOT);
+    }
+
+    if (jump_pressed) {
+        p->jump_buffer_timer = P_JUMP_BUFFER_SEC;
+    }
+
+    if (hold_down && jump_pressed && p->body.on_ground && p->body.on_oneway) {
+        p->drop_oneway_timer = 0.18f;
+        p->jump_buffer_timer = 0.0f;
+        p->body.y += 2.0f;
+        p->body.vy = 45.0f;
+        p->body.on_ground = false;
+        p->coyote_timer = 0.0f;
+    }
+
+    if (move_x != 0.0f && !p->is_dashing && p->wall_jump_lock_timer <= 0.0f) {
+        p->facing = (move_x > 0.0f) ? 1 : -1;
+    }
+
+    /* --- Buster Tap-Fire & 2-Tier Hold-to-Charge --- */
+    if (accept_input && in != NULL && proj != NULL && p->hurt_lock_timer <= 0.0f) {
+        if (shoot_pressed && p->fire_cooldown <= 0.0f &&
+            projectile_count_by_owner(proj, p->slot, true) < 3) {
+            fire_buster_shot(p, proj, PROJ_PLAYER_PELLET, audio, renderer, in);
+        }
+
+        if (shoot_held) {
+            int prev_tier = p->charge_tier;
+            p->charge_time += dt;
+            if (p->charge_time >= PLAYER_CHARGE_T2_SEC) {
+                p->charge_tier = 2;
+            } else if (p->charge_time >= PLAYER_CHARGE_T1_SEC) {
+                p->charge_tier = 1;
+            } else {
+                p->charge_tier = 0;
+            }
+
+            if (prev_tier < 2 && p->charge_tier == 2) {
+                audio_play_sfx_pitch(audio, SFX_CHARGE_READY, 1.05f, 0.72f);
+                input_trigger_rumble(in, 0.20f, 0.35f, 0.06f);
+            } else if (prev_tier < 1 && p->charge_tier == 1) {
+                audio_play_sfx_pitch(audio, SFX_CHARGE_READY, 0.82f, 0.40f);
+            }
+        } else if (shoot_released) {
+            if (p->charge_tier == 2) {
+                fire_buster_shot(p, proj, PROJ_PLAYER_CHARGE2, audio, renderer, in);
+            } else if (p->charge_tier == 1) {
+                fire_buster_shot(p, proj, PROJ_PLAYER_CHARGE1, audio, renderer, in);
+            }
+            p->charge_time = 0.0f;
+            p->charge_tier = 0;
+        }
+    } else if (!accept_input && p->charge_tier > 0) {
+        if (p->charge_time > PLAYER_CHARGE_T2_SEC) p->charge_time = PLAYER_CHARGE_T2_SEC;
+    }
+
+    /* --- Ground & Air Dash Initiation --- */
+    if (dash_pressed && !p->is_dashing && p->dash_cooldown_timer <= 0.0f) {
+        bool can_ground_dash = p->body.on_ground;
+        bool can_air_dash = (!p->body.on_ground && p->air_dash_available);
+
+        if (can_ground_dash || can_air_dash) {
+            p->is_dashing = true;
+            p->is_air_dashing = !can_ground_dash;
+            if (p->is_air_dashing) {
+                p->air_dash_available = false;
+                p->dash_timer = P_AIR_DASH_DURATION;
+            } else {
+                p->dash_timer = P_DASH_DURATION;
+            }
+
+            if (p->wall_sliding) {
+                p->dash_dir = -p->wall_slide_dir;
+            } else if (move_x != 0.0f) {
+                p->dash_dir = (move_x > 0.0f) ? 1 : -1;
+            } else {
+                p->dash_dir = p->facing;
+            }
+            p->facing = p->dash_dir;
+            p->wall_sliding = false;
+            p->ghost_spawn_timer = 0.0f;
+
+            spawn_dust(p, p->body.x + (p->dash_dir > 0 ? -4.0f : 6.0f),
+                       p->body.y + p->body.h - 10.0f,
+                       (float)(-p->dash_dir) * 28.0f, -6.0f, -p->dash_dir);
+            audio_play_sfx_pitch(audio, SFX_DASH, p->is_air_dashing ? 1.18f : 1.0f, 0.72f);
+            if (in) input_trigger_rumble(in, 0.30f, 0.18f, 0.06f);
+        }
+    }
+
+    /* --- Active Dash Execution --- */
+    if (p->is_dashing) {
+        p->dash_timer -= dt;
+        p->body.vx = (float)p->dash_dir * P_DASH_SPEED;
+        if (p->is_air_dashing) {
+            p->body.vy = 0.0f;
+        }
+
+        p->ghost_spawn_timer -= dt;
+        if (p->ghost_spawn_timer <= 0.0f) {
+            spawn_ghost(p);
+            p->ghost_spawn_timer = 0.032f;
+        }
+
+        bool hit_wall = (p->dash_dir > 0 && p->body.on_wall_right) ||
+                        (p->dash_dir < 0 && p->body.on_wall_left);
+        if (p->dash_timer <= 0.0f || hit_wall ||
+            (!p->is_air_dashing && !dash_held && p->dash_timer < (P_DASH_DURATION - 0.07f))) {
+            p->is_dashing = false;
+            p->is_air_dashing = false;
+            p->dash_cooldown_timer = P_DASH_COOLDOWN;
+            p->body.vx *= 0.55f;
+        }
+    }
+
+    /* --- Jump, Dash-Jump & Wall-Jump Resolution --- */
+    if (p->jump_buffer_timer > 0.0f) {
+        if (p->coyote_timer > 0.0f) {
+            bool boosted = (p->is_dashing || dash_held);
+            p->is_dashing = false;
+            p->is_air_dashing = false;
+            p->dash_jumping = boosted;
+            p->body.vy = P_JUMP_VEL;
+            if (boosted && move_x != 0.0f) {
+                p->body.vx = (move_x > 0.0f ? 1.0f : -1.0f) * P_DASH_JUMP_SPEED;
+            }
+            p->body.on_ground = false;
+            p->coyote_timer = 0.0f;
+            p->jump_buffer_timer = 0.0f;
+
+            spawn_dust(p, p->body.x - 4.0f, p->body.y + p->body.h - 10.0f, 0.0f, -8.0f, p->facing);
+            audio_play_sfx_pitch(audio, SFX_JUMP, boosted ? 1.12f : 1.0f, 0.72f);
+        } else if (p->wall_sliding || p->wall_coyote_timer > 0.0f) {
+            int wdir = p->wall_sliding ? p->wall_slide_dir : p->last_wall_dir;
+            int kick_dir = -wdir;
+            bool dash_wj = dash_held || p->is_dashing;
+
+            p->is_dashing = false;
+            p->is_air_dashing = false;
+            p->wall_sliding = false;
+            p->dash_jumping = dash_wj;
+            p->facing = kick_dir;
+            p->body.vx = (float)kick_dir * (dash_wj ? P_WALL_DASH_JUMP_VX : P_WALL_JUMP_VX);
+            p->body.vy = P_WALL_JUMP_VY;
+            p->wall_jump_lock_timer = dash_wj ? 0.11f : P_WALL_JUMP_LOCK;
+            p->wall_coyote_timer = 0.0f;
+            p->jump_buffer_timer = 0.0f;
+            p->air_dash_available = true;
+
+            spawn_dust(p, p->body.x + (wdir > 0 ? p->body.w - 6.0f : -6.0f),
+                       p->body.y + 6.0f, (float)kick_dir * 20.0f, 12.0f, kick_dir);
+            audio_play_sfx_pitch(audio, SFX_WALL_JUMP, dash_wj ? 1.14f : 1.0f, 0.75f);
+            if (in) input_trigger_rumble(in, 0.22f, 0.35f, 0.05f);
+        }
+    }
+
+    if (jump_released && p->body.vy < -60.0f) {
+        p->body.vy *= P_JUMP_CUT_MULT;
+    }
+
+    if (!p->is_dashing && p->hurt_lock_timer <= 0.0f) {
+        if (p->wall_jump_lock_timer <= 0.0f) {
+            float max_spd = (p->dash_jumping && !p->body.on_ground) ? P_DASH_JUMP_SPEED : P_RUN_SPEED;
+            float target_vx = move_x * max_spd;
+            float accel = p->body.on_ground
+                              ? ((move_x != 0.0f) ? P_GROUND_ACCEL : P_GROUND_DECEL)
+                              : ((move_x != 0.0f) ? P_AIR_ACCEL    : P_AIR_DECEL);
+            p->body.vx = approach(p->body.vx, target_vx, accel * dt);
+        }
+    }
+
+    if (p->dash_jumping && !p->is_dashing && !p->body.on_ground) {
+        p->ghost_spawn_timer -= dt;
+        if (p->ghost_spawn_timer <= 0.0f) {
+            spawn_ghost(p);
+            p->ghost_spawn_timer = 0.055f;
+        }
+    }
+
+    if (!p->is_air_dashing) {
+        p->body.vy += P_GRAVITY * dt;
+        if (p->body.vy > P_MAX_FALL) {
+            p->body.vy = P_MAX_FALL;
+        }
+    }
+
+    p->body.drop_through_oneway = (p->drop_oneway_timer > 0.0f);
+    physics_move_and_collide(&p->body, lvl, dt);
+
+    if (p->body.on_ground) {
+        if (!prev_on_ground) {
+            audio_play_sfx_pitch(audio, SFX_LAND, 1.0f, 0.50f);
+            spawn_dust(p, p->body.x - 4.0f, p->body.y + p->body.h - 10.0f, 0.0f, 0.0f, p->facing);
+        }
+        p->coyote_timer = P_COYOTE_SEC;
+        p->air_dash_available = true;
+        p->dash_jumping = false;
+        p->wall_sliding = false;
+
+        if (!p->body.touching_hazard) {
+            p->safe_pos = (Vector2){ p->body.x, p->body.y - 2.0f };
+        }
+    } else {
+        bool hug_left  = p->body.on_wall_left  && (move_x < 0.0f);
+        bool hug_right = p->body.on_wall_right && (move_x > 0.0f);
+
+        if (!p->is_dashing && p->body.vy >= -15.0f && (hug_left || hug_right)) {
+            p->wall_sliding = true;
+            p->wall_slide_dir = hug_left ? -1 : 1;
+            p->last_wall_dir = p->wall_slide_dir;
+            p->wall_coyote_timer = P_WALL_COYOTE_SEC;
+            p->air_dash_available = true;
+            p->dash_jumping = false;
+
+            if (p->body.vy > P_WALL_SLIDE_SPEED) {
+                p->body.vy = P_WALL_SLIDE_SPEED;
+            }
+
+            p->wall_dust_timer -= dt;
+            if (p->wall_dust_timer <= 0.0f) {
+                spawn_dust(p, p->body.x + (p->wall_slide_dir > 0 ? p->body.w - 4.0f : -8.0f),
+                           p->body.y + 4.0f, 0.0f, -18.0f, -p->wall_slide_dir);
+                p->wall_dust_timer = 0.14f;
+            }
+        } else {
+            p->wall_sliding = false;
+            if (p->body.on_wall_left) {
+                p->last_wall_dir = -1;
+                p->wall_coyote_timer = P_WALL_COYOTE_SEC;
+            } else if (p->body.on_wall_right) {
+                p->last_wall_dir = 1;
+                p->wall_coyote_timer = P_WALL_COYOTE_SEC;
+            }
+        }
+    }
+
+    if (p->body.touching_hazard) {
+        player_apply_damage(p, 4, (float)(-p->facing), audio, renderer, in);
+        if (p->dead) {
+            player_kill(p, proj, audio, renderer, in);
+            return;
+        }
+    }
+
+    if (p->body.y > level_pixel_height(lvl) + 32.0f) {
+        player_apply_damage(p, 6, 0.0f, audio, renderer, in);
+        if (p->dead) {
+            /* Clamp death position to bottom of visible screen so animation is visible */
+            p->body.y = level_pixel_height(lvl) - 24.0f;
+            player_kill(p, proj, audio, renderer, in);
+            return;
+        }
+        p->body.x = p->safe_pos.x;
+        p->body.y = p->safe_pos.y;
+        p->body.vx = 0.0f;
+        p->body.vy = 0.0f;
+    }
+
+    if (p->body.touching_goal) {
+        p->reached_goal = true;
+    }
+
+    p->anim_timer += dt;
+    if (p->hurt_lock_timer > 0.0f) {
+        p->anim = PANIM_HURT;
+    } else if (p->is_dashing) {
+        p->anim = PANIM_DASH;
+    } else if (p->wall_sliding) {
+        p->anim = PANIM_WALL_SLIDE;
+    } else if (!p->body.on_ground) {
+        p->anim = (p->body.vy < 0.0f) ? PANIM_JUMP : PANIM_FALL;
+    } else if (fabsf(p->body.vx) > 12.0f) {
+        p->anim = PANIM_RUN;
+    } else {
+        p->anim = PANIM_IDLE;
+    }
+}
+
+static void draw_hunter_sprite(const Assets *assets, float sx, float sy,
+                               int facing, PlayerAnimState anim, float anim_time,
+                               Color tint) {
+    TextureAssetId tex_id = TEX_PLAYER_IDLE;
+    int frame_count = 6;
+    int frame = 0;
+
+    switch (anim) {
+        case PANIM_RUN:
+        case PANIM_DASH:
+            tex_id = TEX_PLAYER_RUN;
+            frame_count = 6;
+            frame = (int)(anim_time * (anim == PANIM_DASH ? 18.0f : 12.0f)) % frame_count;
+            break;
+        case PANIM_JUMP:
+            tex_id = TEX_PLAYER_JUMP;
+            frame_count = 5;
+            frame = 1;
+            break;
+        case PANIM_FALL:
+            tex_id = TEX_PLAYER_JUMP;
+            frame_count = 5;
+            frame = 3;
+            break;
+        case PANIM_WALL_SLIDE:
+            tex_id = TEX_PLAYER_JUMP;
+            frame_count = 5;
+            frame = 2;
+            break;
+        case PANIM_HURT:
+            tex_id = TEX_PLAYER_JUMP;
+            frame_count = 5;
+            frame = 4;
+            break;
+        case PANIM_IDLE:
+        default:
+            tex_id = TEX_PLAYER_IDLE;
+            frame_count = 6;
+            frame = (int)(anim_time * 7.0f) % frame_count;
+            break;
+    }
+
+    if (assets_has_texture(assets, tex_id)) {
+        Texture2D tex = assets_get_texture(assets, tex_id);
+        int foot_pad = assets_get_bottom_pad(assets, TEX_PLAYER_IDLE);
+        Rectangle src = {
+            (float)(frame * 24),
+            0.0f,
+            (facing < 0) ? -24.0f : 24.0f,
+            24.0f
+        };
+        Rectangle dst = {
+            floorf(sx - 6.0f),
+            floorf(sy + P_HITBOX_H - 24.0f + (float)foot_pad),
+            24.0f,
+            24.0f
+        };
+        DrawTexturePro(tex, src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, tint);
+    } else {
+        DrawRectangle((int)sx, (int)sy, (int)P_HITBOX_W, (int)P_HITBOX_H, tint);
+        DrawRectangleLines((int)sx, (int)sy, (int)P_HITBOX_W, (int)P_HITBOX_H, WHITE);
+    }
+}
+
+static void draw_charge_aura(const Player *p, const Assets *assets, float cx, float cy) {
+    if (p->charge_tier <= 0) return;
+
+    float pulse = 0.5f + 0.5f * sinf(p->anim_timer * (p->charge_tier == 2 ? 28.0f : 16.0f));
+    Color ring_col = (p->charge_tier == 2)
+                         ? ((pulse > 0.5f) ? GOLD : (Color){ 90, 245, 255, 255 })
+                         : (Color){ 56, 200, 255, 255 };
+
+    if (assets_has_texture(assets, TEX_VFX_CHARGE_RING_1)) {
+        Texture2D r1 = assets_get_texture(assets, TEX_VFX_CHARGE_RING_1);
+        float sz = (p->charge_tier == 2) ? (28.0f + 5.0f * pulse) : (22.0f + 3.0f * pulse);
+        Rectangle src = { 0.0f, 0.0f, (float)r1.width, (float)r1.height };
+        Rectangle dst = { cx, cy, sz, sz };
+        DrawTexturePro(r1, src, dst, (Vector2){ sz * 0.5f, sz * 0.5f },
+                       p->anim_timer * 220.0f, Fade(ring_col, 0.45f + 0.30f * pulse));
+    } else {
+        DrawCircleLines((int)cx, (int)cy, 12.0f + 2.0f * pulse, ring_col);
+    }
+
+    if (p->charge_tier == 2 && assets_has_texture(assets, TEX_VFX_CHARGE_RING_2)) {
+        Texture2D r2 = assets_get_texture(assets, TEX_VFX_CHARGE_RING_2);
+        float sz2 = 34.0f - 4.0f * pulse;
+        Rectangle src2 = { 0.0f, 0.0f, (float)r2.width, (float)r2.height };
+        Rectangle dst2 = { cx, cy, sz2, sz2 };
+        DrawTexturePro(r2, src2, dst2, (Vector2){ sz2 * 0.5f, sz2 * 0.5f },
+                       -p->anim_timer * 300.0f, Fade(WHITE, 0.35f + 0.30f * pulse));
+    }
+}
+
+void player_render(const Player *p, const Assets *assets, Vector2 cam_pos) {
+    bool has_dust = assets_has_texture(assets, TEX_VFX_DUST);
+    Texture2D dust_tex = has_dust ? assets_get_texture(assets, TEX_VFX_DUST) : (Texture2D){ 0 };
+
+    for (int i = 0; i < PLAYER_MAX_DUST; ++i) {
+        const DustBurst *d = &p->dust[i];
+        if (!d->active) continue;
+        float t = d->timer / d->duration;
+        float dx = d->x - cam_pos.x;
+        float dy = d->y - cam_pos.y;
+
+        if (has_dust) {
+            int f = (int)(t * 8.0f);
+            if (f > 7) f = 7;
+            Rectangle src = { (float)(f * 32), 0.0f, (d->facing < 0) ? -32.0f : 32.0f, 32.0f };
+            Rectangle dst = { floorf(dx - 8.0f), floorf(dy - 8.0f), 20.0f, 20.0f };
+            DrawTexturePro(dust_tex, src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, Fade(WHITE, 1.0f - t));
+        } else {
+            DrawCircle((int)dx, (int)dy, 3.0f * (1.0f - t), Fade(LIGHTGRAY, 1.0f - t));
+        }
+    }
+
+    /* Dedicated Player Death Animation (Astronaut_Death 4-frame + Mega Man X 16-orb burst) */
+    if (p->dead) {
+        float sx = p->body.x - cam_pos.x;
+        float sy = p->body.y - cam_pos.y;
+
+        /* Phase A (0.0s - 0.48s): 4-frame Astronaut_Death.png collapse/disintegration */
+        if (p->death_timer < 0.48f) {
+            float dt_norm = p->death_timer / 0.48f;
+            Color dcol = (((int)(p->death_timer * 20.0f)) % 2 == 0) ? WHITE : p->tint;
+            dcol = Fade(dcol, 1.0f - dt_norm * 0.35f);
+
+            if (assets_has_texture(assets, TEX_PLAYER_DEATH)) {
+                Texture2D tex = assets_get_texture(assets, TEX_PLAYER_DEATH);
+                int f = (int)(dt_norm * 4.0f);
+                if (f > 3) f = 3;
+                int pad = assets_get_bottom_pad(assets, TEX_PLAYER_DEATH);
+                Rectangle src = {
+                    (float)(f * 32),
+                    0.0f,
+                    (p->facing < 0) ? -32.0f : 32.0f,
+                    32.0f
+                };
+                Rectangle dst = {
+                    floorf(sx - 10.0f),
+                    floorf(sy + P_HITBOX_H - 32.0f + (float)pad),
+                    32.0f,
+                    32.0f
+                };
+                DrawTexturePro(tex, src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, dcol);
+            } else {
+                DrawCircle((int)(sx + p->body.w * 0.5f), (int)(sy + p->body.h * 0.5f),
+                           10.0f * (1.0f - dt_norm), dcol);
+            }
+        }
+
+        /* Phase B (0.22s - 1.15s): Mega Man X Expanding Radial Plasma Orbs */
+        if (p->death_timer >= 0.22f) {
+            float orb_t = (p->death_timer - 0.22f) / (PLAYER_DEATH_DURATION - 0.22f);
+            if (orb_t > 1.0f) orb_t = 1.0f;
+            float alpha = 1.0f - orb_t * orb_t;
+            float pulse = 0.85f + 0.25f * sinf(p->death_timer * 32.0f);
+
+            for (int i = 0; i < PLAYER_DEATH_ORBS; ++i) {
+                const DeathOrb *o = &p->death_orbs[i];
+                if (!o->active) continue;
+                int ox = (int)floorf(o->x - cam_pos.x);
+                int oy = (int)floorf(o->y - cam_pos.y);
+                float r = o->radius * pulse * (1.0f - 0.35f * orb_t);
+                DrawCircle(ox, oy, r + 2.0f, Fade(p->tint, alpha * 0.45f));
+                DrawCircle(ox, oy, r, Fade(p->tint, alpha));
+                DrawCircle(ox, oy, r * 0.52f, Fade(WHITE, alpha));
+            }
+        }
+        return;
+    }
+
+    for (int i = 0; i < PLAYER_MAX_AFTERIMAGES; ++i) {
+        const DashGhost *g = &p->ghosts[i];
+        if (!g->active) continue;
+        float alpha = (g->life / g->max_life) * 0.45f;
+        draw_hunter_sprite(assets, g->x - cam_pos.x, g->y - cam_pos.y,
+                           g->facing, PANIM_DASH, p->anim_timer, Fade(p->tint, alpha));
+    }
+
+    if (p->invuln_timer > 0.0f && ((int)(p->invuln_timer * 20.0f) % 2 == 0)) {
+        return;
+    }
+
+    float sx = p->body.x - cam_pos.x;
+    float sy = p->body.y - cam_pos.y;
+    float cx = sx + p->body.w * 0.5f;
+    float cy = sy + p->body.h * 0.5f;
+
+    draw_charge_aura(p, assets, cx, cy);
+
+    Color draw_tint = p->tint;
+    if (p->hurt_lock_timer > 0.0f) {
+        draw_tint = RED;
+    } else if (p->charge_tier == 2 && ((int)(p->anim_timer * 24.0f) % 2 == 0)) {
+        draw_tint = (Color){ 255, 245, 165, 255 };
+    } else if (p->charge_tier == 1 && ((int)(p->anim_timer * 14.0f) % 2 == 0)) {
+        draw_tint = (Color){ 175, 245, 255, 255 };
+    }
+
+    int render_facing = p->wall_sliding ? (-p->wall_slide_dir) : p->facing;
+    draw_hunter_sprite(assets, sx, sy, render_facing, p->anim, p->anim_timer, draw_tint);
+
+    const char *tag = (p->slot == 0) ? "P1" : "P2";
+    assets_draw_text(assets, tag, (int)floorf(sx), (int)floorf(sy - 11.0f), 8, p->tint);
+}
 '@
 
 # ------------------------------------------------------------------------------
-# 6. src/entities/enemy.c (5 Archetypes, Shield Logic, Pickups & 5 Boss Fights)
+# 4. src/entities/enemy.c (uses auto-scanned valid frames -> ZERO Spider/Boss flashing!)
 # ------------------------------------------------------------------------------
 Write-ProjectFile "src/entities/enemy.c" @'
 #include "entities/enemy.h"
@@ -1335,6 +1562,27 @@ static const char *pick_kill_callout(void) {
 static bool rects_overlap(float ax, float ay, float aw, float ah,
                           float bx, float by, float bw, float bh) {
     return (ax < bx + bw) && (ax + aw > bx) && (ay < by + bh) && (ay + ah > by);
+}
+
+/* Safe helper: draws only verified non-empty, non-flash frames from assets_get_anim() */
+static void draw_scanned_sprite(const Assets *assets, TextureAssetId tid,
+                                float anim_time, float fps, bool freeze_first,
+                                int facing, Rectangle dst, Color tint) {
+    Texture2D tex = assets_get_texture(assets, tid);
+    const SpriteAnimMeta *meta = assets_get_anim(assets, tid);
+    int idx = freeze_first ? 0 : (((int)(anim_time * fps)) % meta->frame_count);
+    int col = meta->col[idx];
+    int row = meta->row[idx];
+    float fw = (float)meta->frame_w;
+    float fh = (float)meta->frame_h;
+
+    Rectangle src = {
+        (float)col * fw,
+        (float)row * fh,
+        (facing < 0) ? -fw : fw,
+        fh
+    };
+    DrawTexturePro(tex, src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, tint);
 }
 
 static void spawn_pickup(EnemyPool *pool, float x, float y) {
@@ -1409,7 +1657,7 @@ static void init_stage_boss(Boss *b, const Level *lvl) {
     b->arena_min_x = (float)((lvl->boss_door_x + 1) * LUMPER_TILE_SIZE);
     b->arena_max_x = (float)((lvl->width - 1) * LUMPER_TILE_SIZE);
 
-    float floor_y = 16.0f * (float)LUMPER_TILE_SIZE; /* y = 256 */
+    float floor_y = 16.0f * (float)LUMPER_TILE_SIZE;
 
     switch (lvl->id) {
         case 1:
@@ -1442,7 +1690,6 @@ static void init_stage_boss(Boss *b, const Level *lvl) {
         case 4:
             b->type = BOSS_DRILL_TITAN;
             snprintf(b->name, sizeof(b->name), "BORE TITAN MK-IV");
-            /* Massive 96x120 towering spinning Drill Boss! */
             b->body.w = 92.0f;
             b->body.h = 116.0f;
             b->hp = 64; b->max_hp = 64;
@@ -1474,7 +1721,7 @@ void enemy_pool_populate_level(EnemyPool *pool, const Level *lvl) {
     init_stage_boss(&pool->boss, lvl);
 
     switch (lvl->id) {
-        case 1: /* Outpost Perimeter */
+        case 1:
             spawn_enemy(pool, ENEMY_SPIDER, 13, 14, 34.0f);
             spawn_enemy(pool, ENEMY_WASP,   24, 12, 48.0f);
             spawn_enemy(pool, ENEMY_SCARAB, 31, 14, 24.0f);
@@ -1483,7 +1730,7 @@ void enemy_pool_populate_level(EnemyPool *pool, const Level *lvl) {
             spawn_enemy(pool, ENEMY_WASP,   56,  9, 44.0f);
             spawn_enemy(pool, ENEMY_SCARAB, 61, 14, 24.0f);
             break;
-        case 2: /* Iron Foundry */
+        case 2:
             spawn_enemy(pool, ENEMY_WASP,   16, 11, 48.0f);
             spawn_enemy(pool, ENEMY_SCARAB, 27, 13, 28.0f);
             spawn_enemy(pool, ENEMY_HORNET, 42,  7, 46.0f);
@@ -1491,7 +1738,7 @@ void enemy_pool_populate_level(EnemyPool *pool, const Level *lvl) {
             spawn_enemy(pool, ENEMY_SCARAB, 52,  9, 26.0f);
             spawn_enemy(pool, ENEMY_ALIEN,  60, 13, 36.0f);
             break;
-        case 3: /* Cryo-Bio Lab */
+        case 3:
             spawn_enemy(pool, ENEMY_ALIEN,  19, 10, 32.0f);
             spawn_enemy(pool, ENEMY_WASP,   32,  5, 48.0f);
             spawn_enemy(pool, ENEMY_SCARAB, 34,  6, 26.0f);
@@ -1499,14 +1746,14 @@ void enemy_pool_populate_level(EnemyPool *pool, const Level *lvl) {
             spawn_enemy(pool, ENEMY_ALIEN,  59, 13, 36.0f);
             spawn_enemy(pool, ENEMY_WASP,   62,  9, 40.0f);
             break;
-        case 4: /* Subterranean Bore */
+        case 4:
             spawn_enemy(pool, ENEMY_SPIDER, 11, 13, 28.0f);
             spawn_enemy(pool, ENEMY_HORNET, 24,  9, 48.0f);
             spawn_enemy(pool, ENEMY_WASP,   36,  8, 48.0f);
             spawn_enemy(pool, ENEMY_SCARAB, 48, 12, 26.0f);
             spawn_enemy(pool, ENEMY_ALIEN,  60, 12, 34.0f);
             break;
-        case 5: /* Lumper Citadel */
+        case 5:
         default:
             spawn_enemy(pool, ENEMY_HORNET, 16,  9, 44.0f);
             spawn_enemy(pool, ENEMY_WASP,   26,  7, 40.0f);
@@ -1565,19 +1812,17 @@ static void update_boss(Boss *b,
         b->hit_flash_timer -= dt;
     }
 
-    /* 1. Trigger Boss Intro when P1 steps past the Boss Door */
     if (b->state == BOSS_STATE_DORMANT) {
         float trigger_x = (float)((lvl->boss_door_x + 2) * LUMPER_TILE_SIZE);
-        if (players[0].body.x >= trigger_x) {
+        if (!players[0].dead && players[0].body.x >= trigger_x) {
             b->state = BOSS_STATE_INTRO;
             b->state_timer = 1.45f;
             b->action_timer = 0.6f;
             lvl->boss_door_locked = true;
             audio_play_sfx(audio, SFX_BOSS_DOOR);
-            renderer_add_shake(renderer, 3.0f, 0.20f);
+            renderer_add_shake(renderer, 2.5f, 0.18f);
             input_trigger_rumble(p1_in, 0.45f, 0.45f, 0.16f);
 
-            /* Bring Co-op P2 inside the arena so nobody gets locked behind the door */
             if (active_players > 1 && players[1].body.x < b->arena_min_x + 8.0f) {
                 players[1].body.x = b->arena_min_x + 14.0f;
                 players[1].body.y = players[0].body.y;
@@ -1588,7 +1833,6 @@ static void update_boss(Boss *b,
         return;
     }
 
-    /* 2. Dramatic Boss Intro Warning */
     if (b->state == BOSS_STATE_INTRO) {
         b->state_timer -= dt;
         if (b->state_timer <= 0.0f) {
@@ -1599,7 +1843,6 @@ static void update_boss(Boss *b,
         return;
     }
 
-    /* 3. Dramatic Multi-Explosion Death Sequence -> Unlocks Exit Portal */
     if (b->state == BOSS_STATE_DYING) {
         b->state_timer -= dt;
         b->death_blast_timer -= dt;
@@ -1609,7 +1852,7 @@ static void update_boss(Boss *b,
             float ry = b->body.y + (float)GetRandomValue(4, (int)b->body.h - 4);
             vfx_spawn(proj, VFX_EXPLOSION_BIG, rx, ry, 1);
             audio_play_sfx_pitch(audio, SFX_EXPLOSION_BIG, 0.85f + (float)GetRandomValue(0, 3) * 0.08f, 0.80f);
-            renderer_add_shake(renderer, 4.5f, 0.15f);
+            renderer_add_shake(renderer, 3.2f, 0.14f);
             input_trigger_rumble(p1_in, 0.60f, 0.70f, 0.12f);
         }
         if (b->state_timer <= 0.0f) {
@@ -1622,7 +1865,6 @@ static void update_boss(Boss *b,
         return;
     }
 
-    /* 4. Active Boss AI State Machine */
     bool enraged = (b->hp * 2 <= b->max_hp);
     float spd_mult = enraged ? 1.28f : 1.0f;
     const Player *target = find_nearest_player(players, active_players, b->body.x + b->body.w * 0.5f, NULL);
@@ -1635,28 +1877,25 @@ static void update_boss(Boss *b,
     b->shielded = false;
 
     if (b->type == BOSS_ARACHNID) {
-        /* Stage 1: Heavy Jump Slam + Twin Ground Shockwaves + Aimed Volley */
         bool was_air = !b->body.on_ground;
         b->body.vy += 860.0f * dt;
         if (b->body.vy > 360.0f) b->body.vy = 360.0f;
         physics_move_and_collide(&b->body, lvl, dt);
 
         if (was_air && b->body.on_ground) {
-            /* Landing shockwaves left & right */
             b->body.vx = 0.0f;
             float wy = b->body.y + b->body.h - 6.0f;
             projectile_spawn(proj, PROJ_ENEMY_SHOCKWAVE, -1, bcx - 14.0f, wy, -155.0f * spd_mult, 0.0f);
             projectile_spawn(proj, PROJ_ENEMY_SHOCKWAVE, -1, bcx + 14.0f, wy,  155.0f * spd_mult, 0.0f);
             audio_play_sfx_pitch(audio, SFX_HIT_FRAME_HEAVY, 0.78f, 0.65f);
-            renderer_add_shake(renderer, 3.2f, 0.14f);
+            renderer_add_shake(renderer, 2.8f, 0.13f);
         }
 
         if (b->body.on_ground) {
             b->facing = (tcx < bcx) ? -1 : 1;
             b->body.vx *= 0.85f;
-            if (b->action_timer <= 0.0f) {
+            if (b->action_timer <= 0.0f && !target->dead) {
                 if (b->pattern_step % 2 == 0) {
-                    /* High leap toward player */
                     float dx = tcx - bcx;
                     if (dx > 180.0f) dx = 180.0f;
                     if (dx < -180.0f) dx = -180.0f;
@@ -1664,7 +1903,6 @@ static void update_boss(Boss *b,
                     b->body.vy = -345.0f;
                     b->action_timer = enraged ? 1.15f : 1.55f;
                 } else {
-                    /* Triple aimed plasma burst */
                     fire_aimed_orb(proj, audio, bcx, bcy - 4.0f, tcx, tcy, 175.0f * spd_mult, PROJ_ENEMY_ORB);
                     fire_aimed_orb(proj, audio, bcx, bcy - 4.0f, tcx, tcy - 36.0f, 165.0f * spd_mult, PROJ_ENEMY_ORB);
                     if (enraged) {
@@ -1676,12 +1914,10 @@ static void update_boss(Boss *b,
             }
         }
     } else if (b->type == BOSS_FURNACE) {
-        /* Stage 2: Shielded Dash Charge + Open-Core 5-Orb Molten Fan */
         b->body.vy += 860.0f * dt;
         physics_move_and_collide(&b->body, lvl, dt);
 
         if (b->pattern_step == 1) {
-            /* Shielded charge across foundry floor */
             b->shielded = true;
             b->body.vx = (float)b->facing * 205.0f * spd_mult;
             if ((b->facing < 0 && b->body.on_wall_left) ||
@@ -1690,14 +1926,13 @@ static void update_boss(Boss *b,
                 b->body.vx = 0.0f;
                 b->pattern_step = 2;
                 b->action_timer = enraged ? 0.55f : 0.85f;
-                renderer_add_shake(renderer, 3.0f, 0.14f);
+                renderer_add_shake(renderer, 2.6f, 0.13f);
             }
         } else {
             b->body.vx = 0.0f;
             b->facing = (tcx < bcx) ? -1 : 1;
-            if (b->action_timer <= 0.0f) {
+            if (b->action_timer <= 0.0f && !target->dead) {
                 if (b->pattern_step == 2) {
-                    /* Vulnerable core fan volley */
                     for (int k = -2; k <= 2; ++k) {
                         float ang = (b->facing < 0 ? 3.14159f : 0.0f) + (float)k * 0.24f;
                         projectile_spawn(proj, PROJ_ENEMY_ORB, -1, bcx, bcy,
@@ -1714,7 +1949,6 @@ static void update_boss(Boss *b,
             }
         }
     } else if (b->type == BOSS_SENTINEL) {
-        /* Stage 3: Fast Mega Man X Agile Hunter Boss */
         b->body.vy += 880.0f * dt;
         physics_move_and_collide(&b->body, lvl, dt);
 
@@ -1727,20 +1961,17 @@ static void update_boss(Boss *b,
             }
         }
 
-        if (b->action_timer <= 0.0f) {
+        if (b->action_timer <= 0.0f && !target->dead) {
             int mode = b->pattern_step % 3;
             if (mode == 0) {
-                /* High acrobatic leap + air burst */
                 b->body.vx = (float)b->facing * 175.0f * spd_mult;
                 b->body.vy = -340.0f;
                 fire_aimed_orb(proj, audio, bcx, bcy, tcx, tcy, 185.0f * spd_mult, PROJ_ENEMY_LASER);
                 b->action_timer = enraged ? 0.85f : 1.15f;
             } else if (mode == 1) {
-                /* Floor dash */
                 audio_play_sfx_pitch(audio, SFX_DASH, 1.1f, 0.65f);
                 b->action_timer = 0.50f;
             } else {
-                /* Rapid laser double-tap */
                 fire_aimed_orb(proj, audio, bcx, bcy - 6.0f, tcx, tcy, 210.0f * spd_mult, PROJ_ENEMY_LASER);
                 fire_aimed_orb(proj, audio, bcx, bcy + 6.0f, tcx, tcy - 18.0f, 195.0f * spd_mult, PROJ_ENEMY_ORB);
                 b->action_timer = enraged ? 0.70f : 1.05f;
@@ -1748,15 +1979,13 @@ static void update_boss(Boss *b,
             b->pattern_step++;
         }
     } else if (b->type == BOSS_DRILL_TITAN) {
-        /* Stage 4: Towering 120px Spinning Drill Boss! */
-        b->facing = -1; /* Drill faces left toward the hunters */
+        b->facing = -1;
         float rest_x = b->arena_max_x - b->body.w - 4.0f;
         float surge_left_x = b->arena_min_x + 48.0f;
 
         if (b->pattern_step == 0) {
-            /* Revving drill at right side & firing twin laser barrages */
             b->body.x += (rest_x - b->body.x) * (4.0f * dt);
-            if (b->action_timer <= 0.0f) {
+            if (b->action_timer <= 0.0f && !target->dead) {
                 fire_aimed_orb(proj, audio, b->body.x + 8.0f, b->body.y + 30.0f, tcx, tcy, 180.0f * spd_mult, PROJ_ENEMY_LASER);
                 fire_aimed_orb(proj, audio, b->body.x + 8.0f, b->body.y + 82.0f, tcx, tcy, 180.0f * spd_mult, PROJ_ENEMY_ORB);
                 if (enraged) {
@@ -1764,27 +1993,24 @@ static void update_boss(Boss *b,
                 }
                 b->pattern_step = 1;
                 b->action_timer = enraged ? 0.65f : 0.90f;
-                renderer_add_shake(renderer, 2.5f, 0.35f);
+                renderer_add_shake(renderer, 2.2f, 0.25f);
             }
         } else if (b->pattern_step == 1) {
-            /* Telegraph rumble right before drill surge */
             if (b->action_timer <= 0.0f) {
                 b->pattern_step = 2;
                 audio_play_sfx_pitch(audio, SFX_DASH, 0.65f, 0.85f);
-                renderer_add_shake(renderer, 4.0f, 0.45f);
+                renderer_add_shake(renderer, 3.0f, 0.30f);
             }
         } else if (b->pattern_step == 2) {
-            /* Full-speed drill lunge across the bore chamber! */
             b->body.x -= 215.0f * spd_mult * dt;
             if (b->body.x <= surge_left_x) {
                 b->body.x = surge_left_x;
                 b->pattern_step = 3;
                 b->action_timer = 0.40f;
-                renderer_add_shake(renderer, 5.0f, 0.20f);
+                renderer_add_shake(renderer, 3.5f, 0.18f);
                 audio_play_sfx_pitch(audio, SFX_HIT_FRAME_HEAVY, 0.72f, 0.75f);
             }
         } else {
-            /* Retract back to right wall while raining ceiling debris orbs */
             b->body.x += 125.0f * spd_mult * dt;
             if (b->action_timer <= 0.0f) {
                 float drop_x = b->arena_min_x + (float)GetRandomValue(28, 280);
@@ -1798,7 +2024,6 @@ static void update_boss(Boss *b,
             }
         }
     } else if (b->type == BOSS_OVERLORD) {
-        /* Stage 5: Aerial Figure-8 Citadel Final Boss */
         float center_x = (b->arena_min_x + b->arena_max_x - b->body.w) * 0.5f;
         float span_x = (b->arena_max_x - b->arena_min_x - b->body.w) * 0.40f;
         float t = b->anim_time * (enraged ? 1.45f : 1.05f);
@@ -1810,17 +2035,15 @@ static void update_boss(Boss *b,
         b->body.y += (target_y - b->body.y) * (5.0f * dt);
         b->facing = (tcx < bcx) ? -1 : 1;
 
-        if (b->action_timer <= 0.0f) {
+        if (b->action_timer <= 0.0f && !target->dead) {
             if (b->pattern_step % 2 == 0) {
-                /* Aimed laser triple burst */
                 fire_aimed_orb(proj, audio, bcx, bcy, tcx, tcy, 210.0f * spd_mult, PROJ_ENEMY_LASER);
                 fire_aimed_orb(proj, audio, bcx, bcy, tcx, tcy - 34.0f, 195.0f * spd_mult, PROJ_ENEMY_ORB);
                 fire_aimed_orb(proj, audio, bcx, bcy, tcx, tcy + 34.0f, 195.0f * spd_mult, PROJ_ENEMY_ORB);
             } else {
-                /* Radial ring burst */
                 int count = enraged ? 8 : 6;
                 for (int k = 0; k < count; ++k) {
-                    float ang = ((float)k / (float)count) * 6.28318f + b->anim_time;
+                    float ang = ((float)k / (float)count) * 6.2831853f + b->anim_time;
                     projectile_spawn(proj, PROJ_ENEMY_ORB, -1, bcx, bcy,
                                      cosf(ang) * 145.0f * spd_mult, sinf(ang) * 145.0f * spd_mult);
                 }
@@ -1831,11 +2054,9 @@ static void update_boss(Boss *b,
         }
     }
 
-    /* Keep boss clamped inside arena */
     if (b->body.x < b->arena_min_x) b->body.x = b->arena_min_x;
     if (b->body.x + b->body.w > b->arena_max_x) b->body.x = b->arena_max_x - b->body.w;
 
-    /* 5. Boss Body Contact vs Players */
     for (int p = 0; p < active_players; ++p) {
         Player *pl = &players[p];
         if (pl->dead) continue;
@@ -1843,10 +2064,10 @@ static void update_boss(Boss *b,
                           pl->body.x, pl->body.y, pl->body.w, pl->body.h)) {
             float kdir = (pl->body.x < bcx) ? -1.0f : 1.0f;
             player_apply_damage(pl, 4, kdir, audio, renderer, (p == 0) ? p1_in : NULL);
+            if (pl->dead) player_kill(pl, proj, audio, renderer, (p == 0) ? p1_in : NULL);
         }
     }
 
-    /* 6. Player Projectiles vs Boss */
     for (int j = 0; j < MAX_PROJECTILES; ++j) {
         Projectile *pr = &proj->items[j];
         if (!pr->active || pr->owner_slot < 0) continue;
@@ -1864,7 +2085,6 @@ static void update_boss(Boss *b,
         bool charge2 = (pr->kind == PROJ_PLAYER_CHARGE2);
         bool charge1 = (pr->kind == PROJ_PLAYER_CHARGE1);
 
-        /* Shielded Boss deflects normal pellets, but Tier 2 Charge pierces! */
         if (b->shielded && !charge2) {
             vfx_spawn(proj, VFX_SPARKS, hx, hy, -hit_dir);
             audio_play_sfx_pitch(audio, SFX_HIT_CONFIRM, 1.75f, 0.55f);
@@ -1880,7 +2100,7 @@ static void update_boss(Boss *b,
             float freeze = online_mode ? 0.055f : 0.095f;
             shaders_trigger_hit_frame(shaders, hit_screen, 1.15f, true, freeze);
             audio_play_sfx_pitch(audio, SFX_HIT_FRAME_HEAVY, 0.92f, 0.95f);
-            renderer_add_shake(renderer, 6.0f, 0.22f);
+            renderer_add_shake(renderer, 3.8f, 0.20f);
             input_trigger_rumble(p1_in, 0.85f, 0.90f, 0.16f);
             vfx_spawn(proj, VFX_SPARKS, hx, hy, hit_dir);
             if (b->shielded) {
@@ -1888,7 +2108,7 @@ static void update_boss(Boss *b,
             }
         } else if (charge1) {
             audio_play_sfx_pitch(audio, SFX_HIT_CONFIRM, 0.95f, 0.80f);
-            renderer_add_shake(renderer, 2.2f, 0.09f);
+            renderer_add_shake(renderer, 1.8f, 0.09f);
             input_trigger_rumble(p1_in, 0.32f, 0.48f, 0.07f);
             vfx_spawn(proj, VFX_SPARKS, hx, hy, hit_dir);
         } else {
@@ -1901,10 +2121,9 @@ static void update_boss(Boss *b,
             b->state = BOSS_STATE_DYING;
             b->state_timer = 1.45f;
             b->death_blast_timer = 0.0f;
-            /* Grand Boss Finisher Hit-Frame Inversion + Impact Pause! */
             shaders_trigger_hit_frame(shaders, hit_screen, 1.45f, true, online_mode ? 0.09f : 0.18f);
             audio_play_sfx_pitch(audio, SFX_HIT_FRAME_HEAVY, 0.75f, 1.0f);
-            renderer_add_shake(renderer, 8.0f, 0.40f);
+            renderer_add_shake(renderer, 4.5f, 0.30f);
             input_trigger_rumble(p1_in, 1.0f, 1.0f, 0.28f);
             pop_text_spawn(proj, "BOSS DOWN!", bcx, b->body.y - 12.0f, true);
             break;
@@ -1924,7 +2143,6 @@ void enemy_pool_update(EnemyPool *pool,
                        Vector2 cam_pos,
                        bool online_mode,
                        float dt) {
-    /* 1. Enemy / Boss Projectiles vs Players */
     for (int i = 0; i < MAX_PROJECTILES; ++i) {
         Projectile *pr = &proj->items[i];
         if (!pr->active || pr->owner_slot >= 0) continue;
@@ -1936,6 +2154,7 @@ void enemy_pool_update(EnemyPool *pool,
                               pl->body.x, pl->body.y, pl->body.w, pl->body.h)) {
                 float kdir = (pr->vx >= 0.0f) ? 1.0f : -1.0f;
                 player_apply_damage(pl, pr->damage, kdir, audio, renderer, (p == 0) ? p1_in : NULL);
+                if (pl->dead) player_kill(pl, proj, audio, renderer, (p == 0) ? p1_in : NULL);
                 vfx_spawn(proj, VFX_IMPACT, pr->x, pr->y, (int)kdir);
                 pr->active = false;
                 break;
@@ -1943,7 +2162,6 @@ void enemy_pool_update(EnemyPool *pool,
         }
     }
 
-    /* 2. Energy Pack Pickups */
     for (int i = 0; i < MAX_PICKUPS; ++i) {
         EnergyPickup *pk = &pool->pickups[i];
         if (!pk->active) continue;
@@ -1957,9 +2175,7 @@ void enemy_pool_update(EnemyPool *pool,
 
         pk->body.vy += 680.0f * dt;
         physics_move_and_collide(&pk->body, lvl, dt);
-        if (pk->body.on_ground) {
-            pk->body.vx *= 0.80f;
-        }
+        if (pk->body.on_ground) pk->body.vx *= 0.80f;
 
         for (int p = 0; p < active_players; ++p) {
             Player *pl = &players[p];
@@ -1976,15 +2192,12 @@ void enemy_pool_update(EnemyPool *pool,
         }
     }
 
-    /* 3. Regular Enemies */
     for (int i = 0; i < MAX_ENEMIES; ++i) {
         Enemy *e = &pool->items[i];
         if (!e->active) continue;
 
         e->anim_time += dt;
-        if (e->hit_flash_timer > 0.0f) {
-            e->hit_flash_timer -= dt;
-        }
+        if (e->hit_flash_timer > 0.0f) e->hit_flash_timer -= dt;
 
         float best_dist = 9999.0f;
         const Player *target = find_nearest_player(players, active_players, e->body.x, &best_dist);
@@ -2002,7 +2215,6 @@ void enemy_pool_update(EnemyPool *pool,
         } else if (e->kind == ENEMY_HORNET) {
             e->ai_timer -= dt;
             if (e->ai_substate == 0) {
-                /* Patrol & stalk overhead */
                 e->body.x += (float)e->facing * 56.0f * dt;
                 e->body.y += (e->home_y + sinf(e->anim_time * 4.5f) * 8.0f - e->body.y) * (5.0f * dt);
                 if (e->body.x < e->home_x - e->patrol_span) e->facing = 1;
@@ -2015,17 +2227,15 @@ void enemy_pool_update(EnemyPool *pool,
                     e->ai_timer = 0.65f;
                 }
             } else {
-                /* Dive swoop */
                 e->body.x += e->body.vx * dt;
                 e->body.y += e->body.vy * dt;
-                e->body.vy -= 210.0f * dt; /* Pull back upward */
+                e->body.vy -= 210.0f * dt;
                 if (e->ai_timer <= 0.0f || e->body.y < e->home_y - 12.0f) {
                     e->ai_substate = 0;
                     e->ai_timer = 1.6f;
                 }
             }
         } else if (e->kind == ENEMY_SCARAB) {
-            /* Mettaur-style Shield Guard / Pop-Up Spread */
             e->body.vx = 0.0f;
             e->body.vy += 800.0f * dt;
             physics_move_and_collide(&e->body, lvl, dt);
@@ -2044,7 +2254,6 @@ void enemy_pool_update(EnemyPool *pool,
                 }
             }
         } else if (e->kind == ENEMY_ALIEN) {
-            /* Agile running & leaping Bio-Hunter */
             e->body.vy += 840.0f * dt;
             if (e->body.vy > 320.0f) e->body.vy = 320.0f;
             if (best_dist < 230.0f && !target->dead) {
@@ -2062,7 +2271,6 @@ void enemy_pool_update(EnemyPool *pool,
             }
             physics_move_and_collide(&e->body, lvl, dt);
         } else {
-            /* Grounded Spider Mech */
             e->body.vx = (float)e->facing * 26.0f;
             e->body.vy += 800.0f * dt;
             if (e->body.vy > 320.0f) e->body.vy = 320.0f;
@@ -2071,7 +2279,6 @@ void enemy_pool_update(EnemyPool *pool,
             else if (e->body.on_wall_right || e->body.x > e->home_x + e->patrol_span) e->facing = -1;
         }
 
-        /* Ranged fire for Wasp, Spider, Alien */
         if (e->kind == ENEMY_WASP || e->kind == ENEMY_SPIDER || e->kind == ENEMY_ALIEN) {
             e->fire_timer -= dt;
             if (e->fire_timer <= 0.0f && best_dist < 210.0f && !target->dead) {
@@ -2081,7 +2288,6 @@ void enemy_pool_update(EnemyPool *pool,
             }
         }
 
-        /* Body Contact vs Players */
         for (int p = 0; p < active_players; ++p) {
             Player *pl = &players[p];
             if (pl->dead) continue;
@@ -2089,10 +2295,10 @@ void enemy_pool_update(EnemyPool *pool,
                               pl->body.x, pl->body.y, pl->body.w, pl->body.h)) {
                 float kdir = (pl->body.x < e->body.x) ? -1.0f : 1.0f;
                 player_apply_damage(pl, 3, kdir, audio, renderer, (p == 0) ? p1_in : NULL);
+                if (pl->dead) player_kill(pl, proj, audio, renderer, (p == 0) ? p1_in : NULL);
             }
         }
 
-        /* Player Projectiles vs This Enemy */
         for (int j = 0; j < MAX_PROJECTILES; ++j) {
             Projectile *pr = &proj->items[j];
             if (!pr->active || pr->owner_slot < 0) continue;
@@ -2106,7 +2312,6 @@ void enemy_pool_update(EnemyPool *pool,
             bool charge2 = (pr->kind == PROJ_PLAYER_CHARGE2);
             bool charge1 = (pr->kind == PROJ_PLAYER_CHARGE1);
 
-            /* Shield Scarab blocks frontal non-Tier-2 shots */
             bool hit_from_front = (hit_dir != e->facing);
             if (e->kind == ENEMY_SCARAB && e->shielded && hit_from_front && !charge2) {
                 vfx_spawn(proj, VFX_SPARKS, pr->x + pr->w * 0.5f, pr->y + pr->h * 0.5f, -hit_dir);
@@ -2125,12 +2330,12 @@ void enemy_pool_update(EnemyPool *pool,
                 float freeze = online_mode ? 0.055f : 0.095f;
                 shaders_trigger_hit_frame(shaders, hit_screen, 1.15f, true, freeze);
                 audio_play_sfx_pitch(audio, SFX_HIT_FRAME_HEAVY, 0.94f, 0.95f);
-                renderer_add_shake(renderer, 6.0f, 0.22f);
+                renderer_add_shake(renderer, 3.6f, 0.18f);
                 input_trigger_rumble(p1_in, 0.88f, 0.92f, 0.16f);
                 vfx_spawn(proj, VFX_SPARKS, ex, ey, hit_dir);
             } else if (charge1) {
                 audio_play_sfx_pitch(audio, SFX_HIT_CONFIRM, 0.95f, 0.80f);
-                renderer_add_shake(renderer, 2.5f, 0.10f);
+                renderer_add_shake(renderer, 2.0f, 0.09f);
                 input_trigger_rumble(p1_in, 0.35f, 0.50f, 0.08f);
                 vfx_spawn(proj, VFX_SPARKS, ex, ey, hit_dir);
                 if (killed) {
@@ -2153,7 +2358,6 @@ void enemy_pool_update(EnemyPool *pool,
                     pop_text_spawn(proj, word, ex, e->body.y - 10.0f, charge2);
                 }
 
-                /* 35% chance to drop an Energy Pack health pickup */
                 if (GetRandomValue(1, 100) <= 35) {
                     spawn_pickup(pool, ex, ey);
                 }
@@ -2169,7 +2373,6 @@ void enemy_pool_update(EnemyPool *pool,
         }
     }
 
-    /* 4. Update Stage Boss */
     update_boss(&pool->boss, lvl, players, active_players, proj,
                 audio, renderer, shaders, p1_in, cam_pos, online_mode, dt);
 }
@@ -2189,12 +2392,11 @@ static void render_boss(const Boss *b, const Assets *assets, Vector2 cam_pos) {
     Color base_tint = enraged ? (Color){ 255, 165, 165, 255 } : WHITE;
     Color tint = (b->hit_flash_timer > 0.0f)
                      ? WHITE
-                     : ((b->state == BOSS_STATE_DYING && ((int)(b->anim_time * 24.0f) % 2 == 0))
+                     : ((b->state == BOSS_STATE_DYING && ((int)(b->anim_time * 18.0f) % 2 == 0))
                             ? RED
                             : base_tint);
 
     if (b->type == BOSS_DRILL_TITAN) {
-        /* 120px Tall Towering Drill Boss (Drill_Front 224x120 = 7x 32x120 + Drill_Back 64x120) */
         bool has_front = assets_has_texture(assets, TEX_BOSS_DRILL_FRONT);
         bool has_back  = assets_has_texture(assets, TEX_BOSS_DRILL_BACK);
         float jitter_y = (b->pattern_step == 1 || b->pattern_step == 2)
@@ -2202,54 +2404,36 @@ static void render_boss(const Boss *b, const Assets *assets, Vector2 cam_pos) {
                              : 0.0f;
 
         if (has_front && has_back) {
-            Texture2D tf = assets_get_texture(assets, TEX_BOSS_DRILL_FRONT);
             Texture2D tb = assets_get_texture(assets, TEX_BOSS_DRILL_BACK);
-            int f = ((int)(b->anim_time * (b->pattern_step == 2 ? 36.0f : 22.0f))) % 7;
-
-            /* Facing left: spinning drill cone on LEFT (32x120), back chassis on RIGHT (64x120) */
-            Rectangle src_f = { (float)(f * 32), 0.0f, -32.0f, 120.0f };
-            Rectangle dst_f = { floorf(sx - 2.0f), floorf(sy - 4.0f + jitter_y), 32.0f, 120.0f };
-
             Rectangle src_b = { 0.0f, 0.0f, -64.0f, 120.0f };
             Rectangle dst_b = { floorf(sx + 30.0f), floorf(sy - 4.0f + jitter_y), 64.0f, 120.0f };
-
             DrawTexturePro(tb, src_b, dst_b, (Vector2){ 0.0f, 0.0f }, 0.0f, tint);
-            DrawTexturePro(tf, src_f, dst_f, (Vector2){ 0.0f, 0.0f }, 0.0f, tint);
+
+            Rectangle dst_f = { floorf(sx - 2.0f), floorf(sy - 4.0f + jitter_y), 32.0f, 120.0f };
+            draw_scanned_sprite(assets, TEX_BOSS_DRILL_FRONT, b->anim_time,
+                                (b->pattern_step == 2 ? 32.0f : 20.0f), false, -1, dst_f, tint);
         } else {
             DrawRectangle((int)sx, (int)sy, (int)b->body.w, (int)b->body.h, ORANGE);
             DrawRectangleLines((int)sx, (int)sy, (int)b->body.w, (int)b->body.h, WHITE);
         }
     } else if (b->type == BOSS_ARACHNID && assets_has_texture(assets, TEX_ENEMY_SPIDER)) {
-        Texture2D tex = assets_get_texture(assets, TEX_ENEMY_SPIDER);
-        int f = ((int)(b->anim_time * 10.0f)) % 4;
-        Rectangle src = { (float)(f * 16), 0.0f, (b->facing < 0) ? -16.0f : 16.0f, 16.0f };
         Rectangle dst = { floorf(sx - 3.0f), floorf(sy - 8.0f), 48.0f, 48.0f };
-        DrawTexturePro(tex, src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, tint);
+        draw_scanned_sprite(assets, TEX_ENEMY_SPIDER, b->anim_time, 6.0f, false, b->facing, dst, tint);
     } else if (b->type == BOSS_FURNACE && assets_has_texture(assets, TEX_ENEMY_SCARAB)) {
-        Texture2D tex = assets_get_texture(assets, TEX_ENEMY_SCARAB);
-        int f = ((int)(b->anim_time * 10.0f)) % 4;
-        Rectangle src = { (float)(f * 16), 0.0f, (b->facing < 0) ? -16.0f : 16.0f, 16.0f };
         Rectangle dst = { floorf(sx - 2.0f), floorf(sy - 8.0f), 48.0f, 48.0f };
-        DrawTexturePro(tex, src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, tint);
+        draw_scanned_sprite(assets, TEX_ENEMY_SCARAB, b->anim_time, 6.0f, b->shielded, b->facing, dst, tint);
     } else if (b->type == BOSS_SENTINEL && assets_has_texture(assets, TEX_ENEMY_ALIEN_RUN)) {
         TextureAssetId tid = b->body.on_ground ? TEX_ENEMY_ALIEN_RUN : TEX_ENEMY_ALIEN_JUMP;
-        Texture2D tex = assets_get_texture(assets, tid);
-        int f = ((int)(b->anim_time * 12.0f)) % 6;
-        Rectangle src = { (float)(f * 32), 0.0f, (b->facing < 0) ? -32.0f : 32.0f, 32.0f };
         Rectangle dst = { floorf(sx - 10.0f), floorf(sy - 8.0f), 48.0f, 48.0f };
-        DrawTexturePro(tex, src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, tint);
+        draw_scanned_sprite(assets, tid, b->anim_time, 10.0f, false, b->facing, dst, tint);
     } else if (b->type == BOSS_OVERLORD && assets_has_texture(assets, TEX_ENEMY_CENTIPEDE)) {
-        Texture2D tex = assets_get_texture(assets, TEX_ENEMY_CENTIPEDE);
-        int f = ((int)(b->anim_time * 12.0f)) % 4;
-        Rectangle src = { (float)(f * 32), 0.0f, (b->facing < 0) ? -32.0f : 32.0f, 32.0f };
         Rectangle dst = { floorf(sx - 6.0f), floorf(sy - 8.0f), 64.0f, 64.0f };
-        DrawTexturePro(tex, src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, tint);
+        draw_scanned_sprite(assets, TEX_ENEMY_CENTIPEDE, b->anim_time, 8.0f, false, b->facing, dst, tint);
     } else {
         DrawRectangle((int)sx, (int)sy, (int)b->body.w, (int)b->body.h, MAROON);
         DrawRectangleLines((int)sx, (int)sy, (int)b->body.w, (int)b->body.h, GOLD);
     }
 
-    /* Glowing Front Energy Shield when Furnace Scarab charges */
     if (b->shielded) {
         int sh_x = (b->facing < 0) ? (int)(sx - 5.0f) : (int)(sx + b->body.w + 1.0f);
         DrawRectangle(sh_x, (int)sy + 2, 4, (int)b->body.h - 4, Fade((Color){ 80, 240, 255, 255 }, 0.85f));
@@ -2257,7 +2441,6 @@ static void render_boss(const Boss *b, const Assets *assets, Vector2 cam_pos) {
 }
 
 void enemy_pool_render(const EnemyPool *pool, const Assets *assets, Vector2 cam_pos) {
-    /* 1. Energy Pack Pickups */
     bool has_pk = assets_has_texture(assets, TEX_PICKUP_ENERGY);
     Texture2D pk_tex = has_pk ? assets_get_texture(assets, TEX_PICKUP_ENERGY) : (Texture2D){ 0 };
 
@@ -2277,7 +2460,6 @@ void enemy_pool_render(const EnemyPool *pool, const Assets *assets, Vector2 cam_
         }
     }
 
-    /* 2. Regular Enemies */
     for (int i = 0; i < MAX_ENEMIES; ++i) {
         const Enemy *e = &pool->items[i];
         if (!e->active) continue;
@@ -2289,41 +2471,26 @@ void enemy_pool_render(const EnemyPool *pool, const Assets *assets, Vector2 cam_
         Color tint = (e->hit_flash_timer > 0.0f) ? WHITE : (Color){ 255, 230, 230, 255 };
 
         if (e->kind == ENEMY_WASP && assets_has_texture(assets, TEX_ENEMY_WASP)) {
-            Texture2D tex = assets_get_texture(assets, TEX_ENEMY_WASP);
-            int f = ((int)(e->anim_time * 16.0f)) % 8;
-            Rectangle src = { (float)(f * 16), 0.0f, (e->facing < 0) ? -16.0f : 16.0f, 16.0f };
             Rectangle dst = { floorf(sx - 1.0f), floorf(sy - 2.0f), 16.0f, 16.0f };
-            DrawTexturePro(tex, src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, tint);
+            draw_scanned_sprite(assets, TEX_ENEMY_WASP, e->anim_time, 14.0f, false, e->facing, dst, tint);
         } else if (e->kind == ENEMY_HORNET && assets_has_texture(assets, TEX_ENEMY_HORNET)) {
-            Texture2D tex = assets_get_texture(assets, TEX_ENEMY_HORNET);
-            int f = ((int)(e->anim_time * 14.0f)) % 8;
-            Rectangle src = { (float)(f * 24), 0.0f, (e->facing < 0) ? -24.0f : 24.0f, 24.0f };
             Rectangle dst = { floorf(sx - 3.0f), floorf(sy - 4.0f), 24.0f, 24.0f };
-            DrawTexturePro(tex, src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, tint);
+            draw_scanned_sprite(assets, TEX_ENEMY_HORNET, e->anim_time, 12.0f, false, e->facing, dst, tint);
         } else if (e->kind == ENEMY_SCARAB && assets_has_texture(assets, TEX_ENEMY_SCARAB)) {
-            Texture2D tex = assets_get_texture(assets, TEX_ENEMY_SCARAB);
-            int f = e->shielded ? 0 : (((int)(e->anim_time * 10.0f)) % 4);
-            Rectangle src = { (float)(f * 16), 0.0f, (e->facing < 0) ? -16.0f : 16.0f, 16.0f };
             Rectangle dst = { floorf(sx - 2.0f), floorf(sy - 3.0f), 20.0f, 20.0f };
-            DrawTexturePro(tex, src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, tint);
+            draw_scanned_sprite(assets, TEX_ENEMY_SCARAB, e->anim_time, 6.0f, e->shielded, e->facing, dst, tint);
             if (e->shielded) {
                 int sh_x = (e->facing < 0) ? (int)(sx - 3.0f) : (int)(sx + e->body.w + 1.0f);
                 DrawRectangle(sh_x, (int)sy, 3, (int)e->body.h, (Color){ 80, 245, 255, 235 });
             }
         } else if (e->kind == ENEMY_ALIEN && assets_has_texture(assets, TEX_ENEMY_ALIEN_RUN)) {
             TextureAssetId tid = e->body.on_ground ? TEX_ENEMY_ALIEN_RUN : TEX_ENEMY_ALIEN_JUMP;
-            Texture2D tex = assets_get_texture(assets, tid);
-            int f = ((int)(e->anim_time * 11.0f)) % 6;
             int pad = assets_get_bottom_pad(assets, TEX_ENEMY_ALIEN_IDLE);
-            Rectangle src = { (float)(f * 32), 0.0f, (e->facing < 0) ? -32.0f : 32.0f, 32.0f };
             Rectangle dst = { floorf(sx - 8.0f), floorf(sy + e->body.h - 32.0f + (float)pad), 32.0f, 32.0f };
-            DrawTexturePro(tex, src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, tint);
+            draw_scanned_sprite(assets, tid, e->anim_time, 10.0f, false, e->facing, dst, tint);
         } else if (assets_has_texture(assets, TEX_ENEMY_SPIDER)) {
-            Texture2D tex = assets_get_texture(assets, TEX_ENEMY_SPIDER);
-            int f = ((int)(e->anim_time * 9.0f)) % 4;
-            Rectangle src = { (float)(f * 16), 0.0f, (e->facing < 0) ? -16.0f : 16.0f, 16.0f };
             Rectangle dst = { floorf(sx - 2.0f), floorf(sy - 3.0f), 20.0f, 20.0f };
-            DrawTexturePro(tex, src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, tint);
+            draw_scanned_sprite(assets, TEX_ENEMY_SPIDER, e->anim_time, 6.0f, false, e->facing, dst, tint);
         } else {
             DrawRectangle((int)sx, (int)sy, (int)e->body.w, (int)e->body.h, RED);
         }
@@ -2338,13 +2505,12 @@ void enemy_pool_render(const EnemyPool *pool, const Assets *assets, Vector2 cam_
         }
     }
 
-    /* 3. Stage Boss */
     render_boss(&pool->boss, assets, cam_pos);
 }
 '@
 
 # ------------------------------------------------------------------------------
-# 7. src/core/game_state.c (Boss Arena Camera Lock + F7 Boss Warp shortcut)
+# 5. src/core/game_state.c & src/core/app.c (waits for death anim, clears shake cleanly)
 # ------------------------------------------------------------------------------
 Write-ProjectFile "src/core/game_state.c" @'
 #include "core/game_state.h"
@@ -2380,9 +2546,12 @@ static void update_camera(GameState *gs, float dt) {
 
     float target_x, target_y;
     if (gs->level.boss_door_locked && gs->level.boss_door_x > 0) {
-        /* Smoothly lock camera cleanly onto the 480px Boss Arena */
         target_x = (float)(gs->level.boss_door_x * gs->level.tile_size);
         target_y = max_y;
+    } else if (p->dead) {
+        /* Hold camera steadily centered on the player during death animation */
+        target_x = p->body.x - (float)LUMPER_VIRTUAL_WIDTH * 0.5f;
+        target_y = p->body.y - (float)LUMPER_VIRTUAL_HEIGHT * 0.5f;
     } else {
         float lookahead = (float)p->facing * 36.0f;
         target_x = p->body.x + lookahead - (float)LUMPER_VIRTUAL_WIDTH * 0.45f;
@@ -2469,7 +2638,6 @@ void game_state_restart_level(GameState *gs) {
     setup_current_level(gs);
 }
 
-/* Phase 5 Co-op P2 Preview AI (replaced by ENet peer packets in Phase 6) */
 static void simulate_p2_coop_preview(GameState *gs, Renderer *renderer, float dt) {
     Player *p1 = &gs->players[0];
     Player *p2 = &gs->players[1];
@@ -2509,7 +2677,7 @@ static void simulate_p2_coop_preview(GameState *gs, Renderer *renderer, float dt
 
 static void update_playing(GameState *gs, const InputState *in, Renderer *renderer, float dt) {
     if (!gs->pause_menu_open) {
-        if (input_is_pressed(in, INPUT_PAUSE)) {
+        if (input_is_pressed(in, INPUT_PAUSE) && !gs->players[0].dead) {
             gs->pause_menu_open = true;
             menu_pause_reset(&gs->pause_menu);
             audio_play_sfx(gs->audio, SFX_UI_PAUSE_OPEN);
@@ -2518,6 +2686,7 @@ static void update_playing(GameState *gs, const InputState *in, Renderer *render
     } else {
         menu_pause_update(gs, in, renderer, dt);
         if (gs->screen != SCREEN_PLAYING || gs->quit_requested) {
+            renderer_reset_shake(renderer);
             return;
         }
     }
@@ -2536,16 +2705,20 @@ static void update_playing(GameState *gs, const InputState *in, Renderer *render
     gs->world_tick++;
     gs->stage_time_sec += dt;
 
-    bool accept_p1 = !gs->pause_menu_open;
+    bool accept_p1 = (!gs->pause_menu_open && !gs->players[0].dead);
     int active_players = online ? 2 : 1;
 
-    /* F7 Developer Quick-Warp straight to the current stage's Boss Door! */
     if (accept_p1 && IsKeyPressed(KEY_F7) && gs->level.boss_door_x > 0 && !gs->level.boss_door_locked) {
         gs->players[0].body.x = (float)((gs->level.boss_door_x - 2) * LUMPER_TILE_SIZE);
         gs->players[0].body.y = 13.0f * (float)LUMPER_TILE_SIZE;
         gs->players[0].body.vx = 0.0f;
         gs->players[0].body.vy = 0.0f;
         snap_camera_to_player(gs);
+    }
+
+    /* F6 triggers full Player Death Animation for quick testing */
+    if (accept_p1 && IsKeyPressed(KEY_F6)) {
+        player_kill(&gs->players[0], &gs->projectiles, gs->audio, renderer, in);
     }
 
     player_update(&gs->players[0], in, &gs->level, &gs->projectiles, gs->audio, renderer, accept_p1, dt);
@@ -2560,13 +2733,17 @@ static void update_playing(GameState *gs, const InputState *in, Renderer *render
 
     update_camera(gs, dt);
 
-    if (gs->players[0].reached_goal || (accept_p1 && IsKeyPressed(KEY_F5))) {
+    if (!gs->players[0].dead && (gs->players[0].reached_goal || (accept_p1 && IsKeyPressed(KEY_F5)))) {
+        renderer_reset_shake(renderer);
         audio_play_sfx(gs->audio, SFX_STAGE_CLEAR);
         game_state_enter_screen(gs, SCREEN_LEVEL_CLEAR);
         return;
     }
 
-    if (gs->players[0].dead || (accept_p1 && IsKeyPressed(KEY_F6))) {
+    /* Wait until the 1.15s Player Death Animation completes before showing Game Over */
+    if (player_death_anim_done(&gs->players[0])) {
+        renderer_reset_shake(renderer);
+        input_trigger_rumble(in, 0.0f, 0.0f, 0.0f);
         audio_play_sfx(gs->audio, SFX_GAME_OVER);
         game_state_enter_screen(gs, SCREEN_GAME_OVER);
         return;
@@ -2644,17 +2821,24 @@ static void update_game_over(GameState *gs, const InputState *in, float dt) {
         audio_play_sfx(gs->audio, SFX_UI_MOVE);
     }
 
-    if (gs->screen_timer >= 0.25f && input_is_pressed(in, INPUT_CONFIRM)) {
-        audio_play_sfx(gs->audio, SFX_UI_CONFIRM);
-        if (gs->gameover_selected == 0) {
-            game_state_start_campaign(gs, gs->session_mode, gs->current_level);
-        } else {
+    if (gs->screen_timer >= 0.25f) {
+        if (input_is_pressed(in, INPUT_CANCEL)) {
+            audio_play_sfx(gs->audio, SFX_UI_CANCEL);
             game_state_enter_screen(gs, SCREEN_START_MENU);
+            return;
+        }
+        if (input_is_pressed(in, INPUT_CONFIRM)) {
+            audio_play_sfx(gs->audio, SFX_UI_CONFIRM);
+            if (gs->gameover_selected == 0) {
+                game_state_start_campaign(gs, gs->session_mode, gs->current_level);
+            } else {
+                game_state_enter_screen(gs, SCREEN_START_MENU);
+            }
         }
     }
 }
 
-static void render_game_over(const GameState *gs) {
+static void render_game_over(const GameState *gs, const InputState *in) {
     DrawRectangle(0, 0, LUMPER_VIRTUAL_WIDTH, LUMPER_VIRTUAL_HEIGHT, (Color){ 16, 8, 12, 255 });
 
     const char *hdr = "MISSION FAILED";
@@ -2674,6 +2858,12 @@ static void render_game_over(const GameState *gs) {
         }
         assets_draw_text(gs->assets, opts[i], ox + 22, oy + 1, 10, sel ? WHITE : GRAY);
     }
+
+    const char *hint = (in->active_device == INPUT_DEVICE_KEYBOARD)
+                           ? "[Enter/Z] Confirm   [Esc] Title"
+                           : "[A] Confirm   [B] Title";
+    int htw = assets_measure_text(gs->assets, hint, 9);
+    assets_draw_text(gs->assets, hint, (LUMPER_VIRTUAL_WIDTH - htw) / 2, 212, 9, LIGHTGRAY);
 }
 
 void game_state_update(GameState *gs, const InputState *in, Renderer *renderer, float dt) {
@@ -2720,7 +2910,7 @@ void game_state_render(const GameState *gs, const InputState *in, const Renderer
             render_level_clear(gs, in);
             break;
         case SCREEN_GAME_OVER:
-            render_game_over(gs);
+            render_game_over(gs, in);
             break;
         case SCREEN_CREDITS:
             scene_credits_render(gs, in);
@@ -2731,301 +2921,92 @@ void game_state_render(const GameState *gs, const InputState *in, const Renderer
 }
 '@
 
-# ------------------------------------------------------------------------------
-# 8. src/ui/hud.c (Adds Vertical Mega Man Boss HP Bar & WARNING Intro Banner)
-# ------------------------------------------------------------------------------
-Write-ProjectFile "src/ui/hud.c" @'
-#include "ui/hud.h"
-#include "core/assets.h"
+Write-ProjectFile "src/core/app.c" @'
+#include "core/app.h"
 #include "core/config.h"
-#include "core/game_state.h"
 
-#include <math.h>
 #include <raylib.h>
-#include <stdio.h>
+#include <string.h>
 
-static void draw_vertical_hp_bar(const Assets *assets, int x, int y,
-                                 int hp, int max_hp, Color fill_col, const char *tag) {
-    const int segments = 14;
-    const int seg_w = 8;
-    const int seg_h = 3;
-    const int gap = 1;
-    const int bar_h = segments * (seg_h + gap) + 3;
+bool app_init(App *app) {
+    memset(app, 0, sizeof(*app));
 
-    DrawRectangle(x - 2, y - 2, seg_w + 4, bar_h + 14, (Color){ 8, 14, 24, 210 });
-    DrawRectangleLines(x - 2, y - 2, seg_w + 4, bar_h + 14, (Color){ 64, 105, 145, 255 });
-
-    int filled = 0;
-    if (max_hp > 0 && hp > 0) {
-        filled = (hp * segments + max_hp - 1) / max_hp;
-        if (filled > segments) filled = segments;
+    SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
+    InitWindow(LUMPER_WINDOW_WIDTH, LUMPER_WINDOW_HEIGHT, LUMPER_GAME_TITLE);
+    if (!IsWindowReady()) {
+        return false;
     }
 
-    for (int i = 0; i < segments; ++i) {
-        int sy = y + (segments - 1 - i) * (seg_h + gap);
-        Color c = (i < filled) ? fill_col : (Color){ 28, 36, 52, 255 };
-        DrawRectangle(x, sy, seg_w, seg_h, c);
+    SetExitKey(KEY_NULL);
+    SetTargetFPS(0);
+
+    if (!renderer_init(&app->renderer, LUMPER_VIRTUAL_WIDTH, LUMPER_VIRTUAL_HEIGHT)) {
+        CloseWindow();
+        return false;
     }
 
-    assets_draw_text(assets, tag, x - 1, y + bar_h + 2, 8, WHITE);
+    assets_init(&app->assets);
+    audio_init(&app->audio);
+    shaders_init(&app->shaders);
+    input_init(&app->input);
+    game_state_init(&app->game, &app->assets, &app->audio, &app->shaders);
+
+    app->running = true;
+    return true;
 }
 
-void hud_render(const GameState *gs, const InputState *in) {
-    bool online = game_state_is_online(gs);
-    const Player *p1 = &gs->players[0];
-    const Boss *boss = &gs->enemies.boss;
-
-    /* Top Stage Banner */
-    DrawRectangle(0, 0, LUMPER_VIRTUAL_WIDTH, 22, (Color){ 8, 14, 24, 215 });
-    DrawLine(0, 22, LUMPER_VIRTUAL_WIDTH, 22, (Color){ 46, 98, 142, 255 });
-
-    char stage_hdr[96];
-    snprintf(stage_hdr, sizeof(stage_hdr), "0%d // %s",
-             gs->current_level, game_state_level_name(gs));
-    assets_draw_text(gs->assets, stage_hdr, 8, 6, 10, WHITE);
-
-    int total_tenths = (int)(gs->stage_time_sec * 10.0f);
-    int mins = total_tenths / 600;
-    int secs = (total_tenths / 10) % 60;
-    int tenths = total_tenths % 10;
-    char clock_buf[32];
-    snprintf(clock_buf, sizeof(clock_buf), "%02d:%02d.%d", mins, secs, tenths);
-    int cw = assets_measure_text(gs->assets, clock_buf, 10);
-    assets_draw_text(gs->assets, clock_buf, (LUMPER_VIRTUAL_WIDTH - cw) / 2, 6, 10, GOLD);
-
-    if (online) {
-        const char *badge = (gs->session_mode == SESSION_ONLINE_HOST) ? "ONLINE HOST" : "ONLINE CLIENT";
-        int bw = assets_measure_text(gs->assets, badge, 10);
-        int bx = LUMPER_VIRTUAL_WIDTH - bw - 18;
-        float pulse = 0.5f + 0.5f * sinf(gs->stage_time_sec * 6.0f);
-        DrawCircle(bx - 6, 11, 3.0f, Fade((Color){ 60, 255, 160, 255 }, 0.45f + 0.55f * pulse));
-        assets_draw_text(gs->assets, badge, bx, 6, 10, (Color){ 80, 255, 180, 255 });
-    } else {
-        const char *badge = "OFFLINE SOLO";
-        int bw = assets_measure_text(gs->assets, badge, 10);
-        assets_draw_text(gs->assets, badge, LUMPER_VIRTUAL_WIDTH - bw - 8, 6, 10, SKYBLUE);
-    }
-
-    /* Player Vertical HP Bars */
-    draw_vertical_hp_bar(gs->assets, 10, 30, p1->hp, p1->max_hp, (Color){ 48, 200, 255, 255 }, "P1");
-    if (online) {
-        const Player *p2 = &gs->players[1];
-        draw_vertical_hp_bar(gs->assets, LUMPER_VIRTUAL_WIDTH - 20, 30,
-                             p2->hp, p2->max_hp, (Color){ 255, 92, 110, 255 }, "P2");
-    }
-
-    /* Vertical Buster Charge Gauge beside P1 HP */
-    float charge_pct = p1->charge_time / PLAYER_CHARGE_T2_SEC;
-    if (charge_pct > 1.0f) charge_pct = 1.0f;
-    int cx = 24, cy = 30, ch = 56;
-    DrawRectangle(cx - 1, cy - 1, 6, ch + 2, (Color){ 8, 14, 24, 200 });
-    DrawRectangleLines(cx - 1, cy - 1, 6, ch + 2, (Color){ 64, 105, 145, 255 });
-    if (charge_pct > 0.02f) {
-        int fill_h = (int)(charge_pct * (float)ch);
-        Color c_col = (p1->charge_tier == 2)
-                          ? (((int)(gs->stage_time_sec * 20.0f) % 2 == 0) ? GOLD : WHITE)
-                          : ((p1->charge_tier == 1) ? (Color){ 72, 230, 255, 255 } : (Color){ 60, 130, 180, 255 });
-        DrawRectangle(cx, cy + (ch - fill_h), 4, fill_h, c_col);
-    }
-
-    /* Air-Dash Pip under P1 HP */
-    DrawRectangle(8, 106, 14, 6, (Color){ 10, 16, 28, 210 });
-    DrawRectangle(9, 107, 12, 4, p1->air_dash_available ? (Color){ 80, 255, 180, 255 } : DARKGRAY);
-
-    /* Boss Vertical HP Bar (Mega Man style, fills dramatically during Intro) */
-    if (boss->state == BOSS_STATE_INTRO || boss->state == BOSS_STATE_ACTIVE || boss->state == BOSS_STATE_DYING) {
-        int boss_bar_x = online ? (LUMPER_VIRTUAL_WIDTH - 36) : (LUMPER_VIRTUAL_WIDTH - 20);
-        int shown_hp = boss->hp;
-        if (boss->state == BOSS_STATE_INTRO) {
-            float fill_t = 1.0f - (boss->state_timer / 1.45f);
-            if (fill_t < 0.0f) fill_t = 0.0f;
-            if (fill_t > 1.0f) fill_t = 1.0f;
-            shown_hp = (int)((float)boss->max_hp * fill_t);
+void app_run(App *app) {
+    while (app->running && !WindowShouldClose()) {
+        float frame_dt = GetFrameTime();
+        if (frame_dt > LUMPER_MAX_FRAME_DT) {
+            frame_dt = LUMPER_MAX_FRAME_DT;
         }
-        Color bcol = (boss->hp * 2 <= boss->max_hp && boss->state == BOSS_STATE_ACTIVE)
-                         ? (Color){ 255, 70, 90, 255 }
-                         : (Color){ 255, 175, 45, 255 };
-        draw_vertical_hp_bar(gs->assets, boss_bar_x, 30, shown_hp, boss->max_hp, bcol, "BS");
 
-        /* Boss Nameplate at top-center under clock */
-        int nw = assets_measure_text(gs->assets, boss->name, 9);
-        int nx = (LUMPER_VIRTUAL_WIDTH - nw) / 2;
-        DrawRectangle(nx - 6, 25, nw + 12, 13, (Color){ 24, 10, 16, 210 });
-        DrawRectangleLines(nx - 6, 25, nw + 12, 13, bcol);
-        assets_draw_text(gs->assets, boss->name, nx, 27, 9, WHITE);
+        if (IsKeyPressed(KEY_F2)) {
+            renderer_toggle_integer_scaling(&app->renderer);
+        }
+        if (IsKeyPressed(KEY_F11) || (IsKeyDown(KEY_LEFT_ALT) && IsKeyPressed(KEY_ENTER))) {
+            ToggleBorderlessWindowed();
+        }
+
+        input_poll_hardware(&app->input);
+
+        app->accumulator += (double)frame_dt;
+        while (app->accumulator >= (double)LUMPER_FIXED_DT) {
+            input_step_tick(&app->input);
+            game_state_update(&app->game, &app->input, &app->renderer, LUMPER_FIXED_DT);
+            if (app->game.quit_requested) {
+                app->running = false;
+                break;
+            }
+            app->accumulator -= (double)LUMPER_FIXED_DT;
+        }
+
+        if (!app->running) {
+            break;
+        }
+
+        /* Never allow camera shake to bleed into menus or Game Over */
+        if (app->game.screen != SCREEN_PLAYING) {
+            renderer_reset_shake(&app->renderer);
+        }
+
+        shaders_update(&app->shaders, frame_dt);
+        renderer_update(&app->renderer, frame_dt);
+        renderer_begin_canvas(&app->renderer, (Color){ 10, 14, 24, 255 });
+        game_state_render(&app->game, &app->input, &app->renderer);
+        renderer_end_canvas(&app->renderer);
+        renderer_present(&app->renderer, shaders_get_post_shader(&app->shaders));
     }
+}
 
-    /* Flashing WARNING // BOSS APPROACHING Banner during Intro */
-    if (boss->state == BOSS_STATE_INTRO) {
-        float flash = 0.45f + 0.55f * fabsf(sinf(boss->anim_time * 16.0f));
-        int by = 92;
-        DrawRectangle(0, by, LUMPER_VIRTUAL_WIDTH, 48, Fade((Color){ 32, 6, 14, 255 }, 0.85f));
-        DrawLine(0, by, LUMPER_VIRTUAL_WIDTH, by, Fade(RED, flash));
-        DrawLine(0, by + 48, LUMPER_VIRTUAL_WIDTH, by + 48, Fade(RED, flash));
-
-        const char *warn = "WARNING // BOSS APPROACHING";
-        int ww = assets_measure_text(gs->assets, warn, 16);
-        assets_draw_text(gs->assets, warn, (LUMPER_VIRTUAL_WIDTH - ww) / 2, by + 8, 16,
-                         Fade((Color){ 255, 75, 95, 255 }, flash));
-
-        int nw = assets_measure_text(gs->assets, boss->name, 10);
-        assets_draw_text(gs->assets, boss->name, (LUMPER_VIRTUAL_WIDTH - nw) / 2, by + 30, 10, GOLD);
-    }
-
-    /* Bottom Combat Hint Strip */
-    DrawRectangle(0, LUMPER_VIRTUAL_HEIGHT - 16, LUMPER_VIRTUAL_WIDTH, 16, (Color){ 8, 12, 22, 195 });
-    const char *controls = (in->active_device == INPUT_DEVICE_KEYBOARD)
-                               ? "WASD/Arrows:Move  Z/Space:Jump  X/J:Shoot/Charge  C/Shift:Dash  F7:BossWarp  Esc:Pause"
-                               : "Stick/DPad:Move  A:Jump  X/RT:Shoot/Charge  B/RB/LT:Dash  F7:BossWarp  Start:Pause";
-    assets_draw_text(gs->assets, controls, 6, LUMPER_VIRTUAL_HEIGHT - 13, 8, (Color){ 165, 190, 220, 255 });
+void app_shutdown(App *app) {
+    shaders_shutdown(&app->shaders);
+    audio_shutdown(&app->audio);
+    assets_shutdown(&app->assets);
+    renderer_shutdown(&app->renderer);
+    CloseWindow();
 }
 '@
 
-# ------------------------------------------------------------------------------
-# 9. Upgrade all 5 JSON Levels to 96x20 with dedicated 480px Boss Chambers
-# ------------------------------------------------------------------------------
-function New-TileGrid {
-    param([int]$W, [int]$H)
-    $grid = @()
-    for ($y = 0; $y -lt $H; $y++) {
-        $grid += ,(New-Object char[] $W)
-        for ($x = 0; $x -lt $W; $x++) { $grid[$y][$x] = '.' }
-    }
-    return $grid
-}
-
-function Set-Rect {
-    param($Grid, [int]$X0, [int]$Y0, [int]$X1, [int]$Y1, [char]$Ch)
-    for ($y = $Y0; $y -le $Y1; $y++) {
-        for ($x = $X0; $x -le $X1; $x++) {
-            if ($y -ge 0 -and $y -lt $Grid.Count -and $x -ge 0 -and $x -lt $Grid[0].Count) {
-                $Grid[$y][$x] = $Ch
-            }
-        }
-    }
-}
-
-function Add-BossChamber {
-    param($Grid, [bool]$AddSideCatwalks, [bool]$AddHighDrillCatwalks)
-    # Clean flat boss arena floor (x=64..95, y=16..19) + right arena wall (x=95)
-    Set-Rect $Grid 64 16 95 19 '#'
-    Set-Rect $Grid 95 0  95 19 '#'
-    # Exit Teleport Gate (sealed until Boss dies)
-    Set-Rect $Grid 92 14 93 15 'G'
-
-    if ($AddSideCatwalks) {
-        Set-Rect $Grid 71 12 75 12 '='
-        Set-Rect $Grid 84 12 88 12 '='
-    }
-    if ($AddHighDrillCatwalks) {
-        # High safety catwalks for clearing the 120px tall Bore Titan Drill Boss!
-        Set-Rect $Grid 70 11 74 11 '='
-        Set-Rect $Grid 77  8 82  8 '='
-        Set-Rect $Grid 70  7 73  7 '='
-    }
-}
-
-function Save-LevelJson {
-    param([int]$Id, [int]$Biome, [string]$Name, $Grid, [int[]]$Sp1, [int[]]$Sp2)
-    $rows = @()
-    for ($y = 0; $y -lt $Grid.Count; $y++) {
-        $rows += -join $Grid[$y]
-    }
-    $obj = [ordered]@{
-        id          = $Id
-        biome       = $Biome
-        name        = $Name
-        width       = $Grid[0].Count
-        height      = $Grid.Count
-        boss_door_x = 66
-        spawn_p1    = $Sp1
-        spawn_p2    = $Sp2
-        rows        = $rows
-    }
-    $json = $obj | ConvertTo-Json -Depth 4
-    Write-ProjectFile "assets/levels/level_0$Id.json" $json
-}
-
-# Stage 01: Outpost Perimeter -> Aegis Arachnid
-$g1 = New-TileGrid 96 20
-Set-Rect $g1 0 0 0 19 '#'
-Set-Rect $g1 0 16 17 19 '#'
-Set-Rect $g1 12 13 15 13 '='
-Set-Rect $g1 21 16 34 19 '#'
-Set-Rect $g1 26 15 28 15 '^'
-Set-Rect $g1 34 9 35 19 'B'
-Set-Rect $g1 39 5 40 16 'B'
-Set-Rect $g1 36 18 42 19 '#'
-Set-Rect $g1 41 9 50 10 'B'
-Set-Rect $g1 44 13 48 13 '='
-Set-Rect $g1 53 12 58 12 '='
-Set-Rect $g1 59 16 64 19 '#'
-Add-BossChamber $g1 $true $false
-Save-LevelJson 1 1 "OUTPOST PERIMETER" $g1 @(3,14) @(5,14)
-
-# Stage 02: Iron Foundry -> Furnace Scarab
-$g2 = New-TileGrid 96 20
-Set-Rect $g2 0 0 0 19 '#'
-Set-Rect $g2 0 16 12 19 '#'
-Set-Rect $g2 13 18 22 19 '#'
-Set-Rect $g2 14 17 21 17 '^'
-Set-Rect $g2 15 14 18 14 '='
-Set-Rect $g2 23 15 31 19 '#'
-Set-Rect $g2 31 7 32 19 'B'
-Set-Rect $g2 36 10 37 19 'B'
-Set-Rect $g2 33 18 35 18 '^'
-Set-Rect $g2 38 11 47 12 'B'
-Set-Rect $g2 50 11 55 11 '='
-Set-Rect $g2 58 16 64 19 '#'
-Add-BossChamber $g2 $true $false
-Save-LevelJson 2 2 "IRON FOUNDRY" $g2 @(3,14) @(5,14)
-
-# Stage 03: Cryo-Bio Lab -> Cryo Sentinel
-$g3 = New-TileGrid 96 20
-Set-Rect $g3 0 0 0 19 '#'
-Set-Rect $g3 0 17 15 19 '#'
-Set-Rect $g3 10 14 14 14 '='
-Set-Rect $g3 16 12 22 19 '#'
-Set-Rect $g3 22 6 23 19 'B'
-Set-Rect $g3 27 4 28 15 'B'
-Set-Rect $g3 24 18 35 19 '#'
-Set-Rect $g3 29 8 38 9 'B'
-Set-Rect $g3 41 10 46 10 '='
-Set-Rect $g3 49 12 54 12 '='
-Set-Rect $g3 57 16 64 19 '#'
-Add-BossChamber $g3 $true $false
-Save-LevelJson 3 3 "CRYO-BIO LAB" $g3 @(3,15) @(5,15)
-
-# Stage 04: Subterranean Bore -> 120px Bore Titan Mk-IV Drill Boss!
-$g4 = New-TileGrid 96 20
-Set-Rect $g4 0 0 0 19 '#'
-Set-Rect $g4 0 0 95 2 '#'
-Set-Rect $g4 0 15 14 19 '#'
-Set-Rect $g4 19 15 26 19 '#'
-Set-Rect $g4 22 14 23 14 '^'
-Set-Rect $g4 30 13 34 13 '='
-Set-Rect $g4 38 11 42 11 '='
-Set-Rect $g4 46 14 55 19 '#'
-Set-Rect $g4 50 7 51 14 'B'
-Set-Rect $g4 58 16 64 19 '#'
-Add-BossChamber $g4 $false $true
-Save-LevelJson 4 4 "SUBTERRANEAN BORE" $g4 @(3,13) @(5,13)
-
-# Stage 05: Lumper Citadel -> Centipede Overlord
-$g5 = New-TileGrid 96 20
-Set-Rect $g5 0 0 0 19 '#'
-Set-Rect $g5 0 16 10 19 '#'
-Set-Rect $g5 14 14 18 14 '='
-Set-Rect $g5 22 12 24 19 'B'
-Set-Rect $g5 29 9 31 19 'B'
-Set-Rect $g5 36 12 42 12 '='
-Set-Rect $g5 46 8 47 18 'B'
-Set-Rect $g5 51 6 52 15 'B'
-Set-Rect $g5 48 18 55 19 '#'
-Set-Rect $g5 48 17 50 17 '^'
-Set-Rect $g5 53 9 60 10 'B'
-Set-Rect $g5 60 16 64 19 '#'
-Add-BossChamber $g5 $true $false
-Save-LevelJson 5 5 "LUMPER CITADEL" $g5 @(3,14) @(5,14)
-
-Write-Host "`nPhase 5 deployment complete! Rebuild and run 'lumper' in CLion." -ForegroundColor Green
+Write-Host "`nPhase 5.1 fixes & Player Death Animation deployed! Rebuild and run 'lumper' in CLion." -ForegroundColor Green
