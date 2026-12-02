@@ -1,8 +1,8 @@
-# apply_phase_6c1.ps1
+# apply_phase_6c2.ps1
 # Run from: C:\Users\microsoft\CLionProjects\lumper
 $ErrorActionPreference = "Stop"
 
-if (-not (Test-Path "CMakeLists.txt") -or -not (Test-Path "src/net/net_session.c")) {
+if (-not (Test-Path "CMakeLists.txt") -or -not (Test-Path "src/entities/player.c")) {
     throw "Run this script from the Lumper project root (C:\Users\microsoft\CLionProjects\lumper)."
 }
 
@@ -15,2014 +15,1243 @@ function Write-Utf8File {
     Write-Host "  [OK] $RelPath" -ForegroundColor Green
 }
 
-Write-Host "Applying Lumper Phase 6C-1: Synchronized Combat FX, SFX, Callouts & Hit-Frame Shader..." -ForegroundColor Cyan
+Write-Host "Applying Lumper Phase 6C-2: Co-op Auto-Revive & Mid-Game Disconnect Recovery..." -ForegroundColor Cyan
 
-# Detect exact renderer shake function signature from src/render/renderer.h
-$clientShakeHook = "/* renderer shake not found; shader + rumble still active */"
-if (Test-Path "src/render/renderer.h") {
-    $rHdr = Get-Content "src/render/renderer.h" -Raw
-    if ($rHdr -match 'void\s+(renderer_(?!reset_)\w*shake\w*)\s*\(([^)]*)\)') {
-        $shakeFn = $Matches[1]
-        $shakeParams = $Matches[2]
-        $commaCount = ([regex]::Matches($shakeParams, ',')).Count
-        if ($commaCount -eq 2) {
-            $clientShakeHook = "$shakeFn(renderer, inv ? (5.0f * strength) : (2.6f * strength), inv ? 0.22f : 0.14f);"
-        } elseif ($commaCount -eq 1) {
-            if ($shakeParams -match 'trauma') {
-                $clientShakeHook = "$shakeFn(renderer, inv ? 0.72f : 0.38f);"
-            } else {
-                $clientShakeHook = "$shakeFn(renderer, inv ? (5.0f * strength) : (2.6f * strength));"
-            }
-        }
-        Write-Host "  [INFO] Detected Client shake hook: $shakeFn ($($commaCount + 1) args)" -ForegroundColor Yellow
-    }
-}
+# 1. src/entities/player.h
+Write-Utf8File "src/entities/player.h" @'
+#ifndef LUMPER_PLAYER_H
+#define LUMPER_PLAYER_H
 
-# 1. src/net/net_protocol.h (Protocol v3)
-Write-Utf8File "src/net/net_protocol.h" @'
-#ifndef LUMPER_NET_PROTOCOL_H
-#define LUMPER_NET_PROTOCOL_H
-
-#include <stddef.h>
-#include <stdint.h>
-#include <string.h>
-
-#define LUMPER_NET_PROTOCOL_VER  3u
-#define LUMPER_NET_MAX_PACKET    1400u
-#define LUMPER_NET_LEVEL_CREDITS 255u
-
-/* ENet Channels */
-#define NET_CH_RELIABLE          0u
-#define NET_CH_UNRELIABLE        1u
-#define NET_CH_COUNT             2u
-
-/* Wire Packet Types */
-typedef enum NetPacketType {
-    NET_PKT_HELLO        = 1, /* Client -> Host: protocol version */
-    NET_PKT_WELCOME      = 2, /* Host -> Client: slot, stage, host ready */
-    NET_PKT_LOBBY_STATE  = 3, /* Bidirectional: ready flag + selected stage */
-    NET_PKT_START_GAME   = 4, /* Host -> Client: synchronized mission/credits launch */
-    NET_PKT_CLIENT_INPUT = 5, /* Client -> Host: 60 Hz P2 input mask */
-    NET_PKT_WORLD_SNAP   = 6, /* Host -> Client: authoritative world state */
-    NET_PKT_FX_EVENT     = 7  /* Phase 6C-1: synchronized VFX, callouts, SFX & Hit-Frame */
-} NetPacketType;
-
-/* Portable Little-Endian Byte Writers */
-static inline void net_wr_u8(uint8_t *buf, size_t *off, uint8_t v) {
-    buf[(*off)++] = v;
-}
-
-static inline void net_wr_u16(uint8_t *buf, size_t *off, uint16_t v) {
-    buf[(*off)++] = (uint8_t)(v & 0xFFu);
-    buf[(*off)++] = (uint8_t)((v >> 8) & 0xFFu);
-}
-
-static inline void net_wr_u32(uint8_t *buf, size_t *off, uint32_t v) {
-    buf[(*off)++] = (uint8_t)(v & 0xFFu);
-    buf[(*off)++] = (uint8_t)((v >> 8) & 0xFFu);
-    buf[(*off)++] = (uint8_t)((v >> 16) & 0xFFu);
-    buf[(*off)++] = (uint8_t)((v >> 24) & 0xFFu);
-}
-
-static inline void net_wr_f32(uint8_t *buf, size_t *off, float v) {
-    uint32_t bits = 0;
-    memcpy(&bits, &v, sizeof(bits));
-    net_wr_u32(buf, off, bits);
-}
-
-/* Portable Little-Endian Byte Readers */
-static inline uint8_t net_rd_u8(const uint8_t *buf, size_t *off) {
-    return buf[(*off)++];
-}
-
-static inline uint16_t net_rd_u16(const uint8_t *buf, size_t *off) {
-    uint16_t b0 = (uint16_t)buf[(*off)++];
-    uint16_t b1 = (uint16_t)buf[(*off)++];
-    return (uint16_t)(b0 | (uint16_t)(b1 << 8));
-}
-
-static inline uint32_t net_rd_u32(const uint8_t *buf, size_t *off) {
-    uint32_t b0 = (uint32_t)buf[(*off)++];
-    uint32_t b1 = (uint32_t)buf[(*off)++];
-    uint32_t b2 = (uint32_t)buf[(*off)++];
-    uint32_t b3 = (uint32_t)buf[(*off)++];
-    return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
-}
-
-static inline float net_rd_f32(const uint8_t *buf, size_t *off) {
-    uint32_t bits = net_rd_u32(buf, off);
-    float v = 0.0f;
-    memcpy(&v, &bits, sizeof(v));
-    return v;
-}
-
-#endif /* LUMPER_NET_PROTOCOL_H */
-'@
-
-# 2. src/net/net.h (Strict POD-only header, zero Raylib/ENet/Windows includes)
-Write-Utf8File "src/net/net.h" @'
-#ifndef LUMPER_NET_H
-#define LUMPER_NET_H
-
-#include <stdbool.h>
-#include <stddef.h>
-#include <stdint.h>
-
-#define NET_MAX_SNAP_ENEMIES 28
-#define NET_MAX_SNAP_PICKUPS 16
-#define NET_MAX_SNAP_PROJS   36
-
-#define NET_FX_QUEUE_CAP     48
-#define NET_FX_TEXT_MAX      24
-
-/* Snapshot player flags */
-#define NET_PFLAG_FACING_RIGHT  (1u << 0)
-#define NET_PFLAG_DEAD          (1u << 1)
-#define NET_PFLAG_AIR_DASH      (1u << 2)
-#define NET_PFLAG_WALL_SLIDING  (1u << 3)
-#define NET_PFLAG_WALL_DIR_R    (1u << 4)
-#define NET_PFLAG_INVULN        (1u << 5)
-#define NET_PFLAG_HURT          (1u << 6)
-#define NET_PFLAG_DASHING       (1u << 7)
-
-/* Snapshot world flags */
-#define NET_WFLAG_BOSS_LOCKED   (1u << 0)
-#define NET_WFLAG_BOSS_DEFEATED (1u << 1)
-
-/* Snapshot screen sync states */
-#define NET_SCREEN_PLAYING      0u
-#define NET_SCREEN_LEVEL_CLEAR  1u
-#define NET_SCREEN_GAME_OVER    2u
-
-/* Snapshot enemy/boss flags */
-#define NET_EFLAG_FACING_RIGHT  (1u << 0)
-#define NET_EFLAG_SHIELDED      (1u << 1)
-#define NET_EFLAG_HIT_FLASH     (1u << 2)
-#define NET_EFLAG_ON_GROUND     (1u << 3)
-
-typedef struct NetTransport NetTransport;
-
-typedef enum NetRole {
-    NET_ROLE_NONE = 0,
-    NET_ROLE_HOST,
-    NET_ROLE_CLIENT
-} NetRole;
-
-typedef enum NetConnState {
-    NET_STATE_IDLE = 0,
-    NET_STATE_HOSTING_WAIT,
-    NET_STATE_CONNECTING,
-    NET_STATE_CONNECTED,
-    NET_STATE_ERROR
-} NetConnState;
-
-typedef enum NetTransportEventType {
-    NET_EV_NONE = 0,
-    NET_EV_CONNECT,
-    NET_EV_DISCONNECT,
-    NET_EV_PACKET
-} NetTransportEventType;
-
-typedef struct NetTransportEvent {
-    NetTransportEventType type;
-    uint8_t channel;
-    size_t data_len;
-    uint8_t data[1400];
-} NetTransportEvent;
-
-/* Phase 6C-1: Synchronized Combat FX / SFX / Hit-Frame Events */
-typedef enum NetFxType {
-    NET_FX_NONE = 0,
-    NET_FX_VFX,
-    NET_FX_POPTEXT,
-    NET_FX_HITFRAME,
-    NET_FX_SFX
-} NetFxType;
-
-typedef struct NetFxEvent {
-    NetFxType type;
-    uint8_t subtype; /* VfxKind (VFX) or SfxId (SFX) */
-    uint8_t flags;   /* bit0: facing<0 (VFX) | heavy (POPTEXT) | include_invert (HITFRAME) */
-    float x;         /* world X */
-    float y;         /* world Y */
-    float a;         /* strength (HITFRAME) | pitch (SFX) */
-    float b;         /* hitstop_sec (HITFRAME) | volume (SFX) */
-    char text[NET_FX_TEXT_MAX];
-} NetFxEvent;
-
-/* Compact Snapshot PODs (Zero engine/Raylib header dependencies) */
-typedef struct NetPlayerSnap {
-    float x;
-    float y;
-    float vx;
-    float vy;
-    uint8_t hp;
-    uint8_t max_hp;
-    uint8_t anim;
-    uint8_t charge_tier;
-    uint8_t charge_pct_u8;
-    uint8_t flags;
-    float death_timer;
-} NetPlayerSnap;
-
-typedef struct NetBossSnap {
-    uint8_t type;
-    uint8_t state;
-    uint16_t hp;
-    uint16_t max_hp;
-    float x;
-    float y;
-    uint8_t flags;
-    uint8_t pattern_step;
-    float state_timer;
-} NetBossSnap;
-
-typedef struct NetEnemySnap {
-    uint8_t index;
-    uint8_t kind;
-    uint8_t hp;
-    uint8_t max_hp;
-    uint8_t flags;
-    float x;
-    float y;
-} NetEnemySnap;
-
-typedef struct NetPickupSnap {
-    float x;
-    float y;
-    uint8_t life_u8;
-} NetPickupSnap;
-
-typedef struct NetProjSnap {
-    uint8_t kind;
-    int8_t owner_slot;
-    float x;
-    float y;
-    float vx;
-    float vy;
-} NetProjSnap;
-
-typedef struct NetWorldSnap {
-    uint32_t tick;
-    float stage_time_sec;
-    uint8_t level_id;
-    uint8_t screen_state;
-    uint8_t world_flags;
-
-    NetPlayerSnap players[2];
-    NetBossSnap boss;
-
-    uint8_t enemy_count;
-    NetEnemySnap enemies[NET_MAX_SNAP_ENEMIES];
-
-    uint8_t pickup_count;
-    NetPickupSnap pickups[NET_MAX_SNAP_PICKUPS];
-
-    uint8_t proj_count;
-    NetProjSnap projs[NET_MAX_SNAP_PROJS];
-} NetWorldSnap;
-
-/* Low-level ENet transport (strictly isolated in src/net/net_transport.c) */
-bool net_transport_global_init(void);
-void net_transport_global_shutdown(void);
-NetTransport *net_transport_create_host(uint16_t port);
-NetTransport *net_transport_create_client(const char *ip, uint16_t port);
-void net_transport_destroy(NetTransport *t);
-bool net_transport_poll(NetTransport *t, NetTransportEvent *out_ev);
-bool net_transport_send(NetTransport *t, uint8_t channel, const void *data, size_t len, bool reliable);
-void net_transport_flush(NetTransport *t);
-uint32_t net_transport_get_rtt_ms(const NetTransport *t);
-
-/* High-level 2-Player Co-op Session */
-typedef struct NetSession {
-    NetTransport *transport;
-    NetRole role;
-    NetConnState state;
-
-    bool peer_connected;
-    bool handshake_complete;
-    bool local_ready;
-    bool remote_ready;
-
-    int local_slot;
-    int lobby_level;
-    uint16_t port;
-    char target_ip[32];
-
-    uint32_t rtt_ms;
-    uint32_t packets_sent;
-    uint32_t packets_recv;
-    uint32_t session_seed;
-
-    bool start_game_received;
-    int start_level_id;
-
-    /* Phase 6B: Live 60 Hz Input & Snapshot Sync */
-    uint32_t local_input_seq;
-    uint32_t remote_input_seq;
-    uint16_t remote_input_mask;
-    bool has_remote_input;
-
-    uint32_t last_snap_tick;
-    bool has_new_snap;
-    NetWorldSnap latest_snap;
-
-    /* Phase 6C-1: 48-Slot Client FX Ring Buffer */
-    NetFxEvent fx_queue[NET_FX_QUEUE_CAP];
-    uint32_t fx_head;
-    uint32_t fx_tail;
-    uint32_t fx_count;
-
-    char status_text[96];
-} NetSession;
-
-bool net_session_global_init(void);
-void net_session_global_shutdown(void);
-
-void net_session_init(NetSession *s);
-void net_session_disconnect(NetSession *s);
-bool net_session_start_host(NetSession *s, uint16_t port);
-bool net_session_start_client(NetSession *s, const char *ip, uint16_t port);
-void net_session_update(NetSession *s);
-void net_session_flush(NetSession *s);
-
-void net_session_set_ready(NetSession *s, bool ready);
-void net_session_set_level(NetSession *s, int level_id);
-bool net_session_host_launch_game(NetSession *s, int level_id);
-bool net_session_host_launch_credits(NetSession *s);
-bool net_session_consume_start_game(NetSession *s, int *out_level_id);
-bool net_session_is_active(const NetSession *s);
-
-/* Phase 6B Gameplay Sync API */
-void net_session_reset_gameplay_sync(NetSession *s);
-void net_session_send_client_input(NetSession *s, uint16_t input_mask);
-uint16_t net_session_get_remote_input_mask(const NetSession *s);
-void net_session_send_world_snap(NetSession *s, const NetWorldSnap *snap);
-bool net_session_consume_world_snap(NetSession *s, NetWorldSnap *out_snap);
-
-/* Phase 6C-1 Combat FX, SFX, Callouts & Hit-Frame Sync API */
-void net_session_emit_vfx(NetSession *s, uint8_t vfx_kind, float x, float y, int facing);
-void net_session_emit_poptext(NetSession *s, const char *text, float x, float y, bool heavy);
-void net_session_emit_hitframe(NetSession *s,
-                               float world_x,
-                               float world_y,
-                               float strength,
-                               bool include_invert,
-                               float hitstop_sec);
-void net_session_emit_sfx(NetSession *s, uint8_t sfx_id, float pitch, float volume);
-bool net_session_pop_fx_event(NetSession *s, NetFxEvent *out_ev);
-
-#endif /* LUMPER_NET_H */
-'@
-
-# 3. src/net/net_session.c
-Write-Utf8File "src/net/net_session.c" @'
-#include "net/net.h"
-#include "net/net_protocol.h"
-#include "core/config.h"
-
-#include <stdio.h>
-#include <string.h>
-
-static bool can_host_emit_fx(const NetSession *s) {
-    return (s != NULL &&
-            s->role == NET_ROLE_HOST &&
-            s->peer_connected &&
-            s->handshake_complete &&
-            s->transport != NULL);
-}
-
-static void fx_queue_push(NetSession *s, const NetFxEvent *ev) {
-    if (!s || !ev) return;
-    if (s->fx_count >= (uint32_t)NET_FX_QUEUE_CAP) {
-        s->fx_head = (s->fx_head + 1u) % (uint32_t)NET_FX_QUEUE_CAP;
-        s->fx_count--;
-    }
-    s->fx_queue[s->fx_tail] = *ev;
-    s->fx_tail = (s->fx_tail + 1u) % (uint32_t)NET_FX_QUEUE_CAP;
-    s->fx_count++;
-}
-
-static void send_hello(NetSession *s) {
-    uint8_t buf[8];
-    size_t off = 0;
-    net_wr_u8(buf, &off, (uint8_t)NET_PKT_HELLO);
-    net_wr_u16(buf, &off, (uint16_t)LUMPER_NET_PROTOCOL_VER);
-    net_wr_u8(buf, &off, s->local_ready ? 1u : 0u);
-    if (net_transport_send(s->transport, NET_CH_RELIABLE, buf, off, true)) {
-        s->packets_sent++;
-        net_transport_flush(s->transport);
-    }
-}
-
-static void send_welcome(NetSession *s) {
-    uint8_t buf[16];
-    size_t off = 0;
-    net_wr_u8(buf, &off, (uint8_t)NET_PKT_WELCOME);
-    net_wr_u16(buf, &off, (uint16_t)LUMPER_NET_PROTOCOL_VER);
-    net_wr_u8(buf, &off, 1u);
-    net_wr_u8(buf, &off, (uint8_t)s->lobby_level);
-    net_wr_u8(buf, &off, s->local_ready ? 1u : 0u);
-    if (net_transport_send(s->transport, NET_CH_RELIABLE, buf, off, true)) {
-        s->packets_sent++;
-        net_transport_flush(s->transport);
-    }
-}
-
-static void send_lobby_state(NetSession *s) {
-    if (!s->peer_connected || !s->transport) return;
-    uint8_t buf[8];
-    size_t off = 0;
-    net_wr_u8(buf, &off, (uint8_t)NET_PKT_LOBBY_STATE);
-    net_wr_u8(buf, &off, s->local_ready ? 1u : 0u);
-    net_wr_u8(buf, &off, (uint8_t)s->lobby_level);
-    if (net_transport_send(s->transport, NET_CH_RELIABLE, buf, off, true)) {
-        s->packets_sent++;
-        net_transport_flush(s->transport);
-    }
-}
-
-bool net_session_global_init(void) {
-    return net_transport_global_init();
-}
-
-void net_session_global_shutdown(void) {
-    net_transport_global_shutdown();
-}
-
-void net_session_init(NetSession *s) {
-    memset(s, 0, sizeof(*s));
-    s->role = NET_ROLE_NONE;
-    s->state = NET_STATE_IDLE;
-    s->lobby_level = 1;
-    s->port = LUMPER_NET_DEFAULT_PORT;
-    snprintf(s->target_ip, sizeof(s->target_ip), "127.0.0.1");
-    snprintf(s->status_text, sizeof(s->status_text), "Select Host or Client to start ENet session.");
-}
-
-void net_session_reset_gameplay_sync(NetSession *s) {
-    if (!s) return;
-    s->local_input_seq = 0;
-    s->remote_input_seq = 0;
-    s->remote_input_mask = 0;
-    s->has_remote_input = false;
-    s->last_snap_tick = 0;
-    s->has_new_snap = false;
-    memset(&s->latest_snap, 0, sizeof(s->latest_snap));
-    s->fx_head = 0;
-    s->fx_tail = 0;
-    s->fx_count = 0;
-    memset(s->fx_queue, 0, sizeof(s->fx_queue));
-}
-
-void net_session_disconnect(NetSession *s) {
-    if (!s) return;
-    if (s->transport) {
-        net_transport_destroy(s->transport);
-        s->transport = NULL;
-    }
-    s->role = NET_ROLE_NONE;
-    s->state = NET_STATE_IDLE;
-    s->peer_connected = false;
-    s->handshake_complete = false;
-    s->local_ready = false;
-    s->remote_ready = false;
-    s->rtt_ms = 0;
-    s->start_game_received = false;
-    net_session_reset_gameplay_sync(s);
-    snprintf(s->status_text, sizeof(s->status_text), "Disconnected. Ready to host or join.");
-}
-
-bool net_session_start_host(NetSession *s, uint16_t port) {
-    net_session_disconnect(s);
-
-    s->transport = net_transport_create_host(port);
-    if (!s->transport) {
-        s->state = NET_STATE_ERROR;
-        snprintf(s->status_text, sizeof(s->status_text),
-                 "Failed to bind UDP port %u (port in use?)", (unsigned int)port);
-        return false;
-    }
-
-    s->role = NET_ROLE_HOST;
-    s->state = NET_STATE_HOSTING_WAIT;
-    s->local_slot = 0;
-    s->local_ready = true;
-    s->remote_ready = false;
-    s->port = port;
-    snprintf(s->status_text, sizeof(s->status_text),
-             "Hosting on UDP :%u - waiting for P2 to join...", (unsigned int)port);
-    return true;
-}
-
-bool net_session_start_client(NetSession *s, const char *ip, uint16_t port) {
-    net_session_disconnect(s);
-
-    s->transport = net_transport_create_client(ip, port);
-    if (!s->transport) {
-        s->state = NET_STATE_ERROR;
-        snprintf(s->status_text, sizeof(s->status_text),
-                 "Invalid host address %s:%u", ip ? ip : "?", (unsigned int)port);
-        return false;
-    }
-
-    s->role = NET_ROLE_CLIENT;
-    s->state = NET_STATE_CONNECTING;
-    s->local_slot = 1;
-    s->local_ready = true;
-    s->remote_ready = false;
-    s->port = port;
-    snprintf(s->target_ip, sizeof(s->target_ip), "%s", ip);
-    snprintf(s->status_text, sizeof(s->status_text),
-             "Connecting to %s:%u ...", s->target_ip, (unsigned int)port);
-    return true;
-}
-
-static void parse_world_snap(NetSession *s, const uint8_t *data, size_t len) {
-    /* Minimum header (12) + 2 players (52) + boss (20) + 3 counts (3) = 87 bytes */
-    if (len < 87) return;
-
-    size_t off = 1; /* skip pkt_type */
-    NetWorldSnap tmp;
-    memset(&tmp, 0, sizeof(tmp));
-
-    tmp.tick           = net_rd_u32(data, &off);
-    tmp.stage_time_sec = net_rd_f32(data, &off);
-    tmp.level_id       = net_rd_u8(data, &off);
-    tmp.screen_state   = net_rd_u8(data, &off);
-    tmp.world_flags    = net_rd_u8(data, &off);
-
-    /* Drop stale out-of-order UDP snapshots unless a stage reset occurred */
-    if (s->last_snap_tick > 0 && tmp.tick < s->last_snap_tick && (s->last_snap_tick - tmp.tick) < 30u) {
-        return;
-    }
-
-    for (int i = 0; i < 2; ++i) {
-        NetPlayerSnap *p = &tmp.players[i];
-        p->x             = net_rd_f32(data, &off);
-        p->y             = net_rd_f32(data, &off);
-        p->vx            = net_rd_f32(data, &off);
-        p->vy            = net_rd_f32(data, &off);
-        p->hp            = net_rd_u8(data, &off);
-        p->max_hp        = net_rd_u8(data, &off);
-        p->anim          = net_rd_u8(data, &off);
-        p->charge_tier   = net_rd_u8(data, &off);
-        p->charge_pct_u8 = net_rd_u8(data, &off);
-        p->flags         = net_rd_u8(data, &off);
-        p->death_timer   = net_rd_f32(data, &off);
-    }
-
-    tmp.boss.type         = net_rd_u8(data, &off);
-    tmp.boss.state        = net_rd_u8(data, &off);
-    tmp.boss.hp           = net_rd_u16(data, &off);
-    tmp.boss.max_hp       = net_rd_u16(data, &off);
-    tmp.boss.x            = net_rd_f32(data, &off);
-    tmp.boss.y            = net_rd_f32(data, &off);
-    tmp.boss.flags        = net_rd_u8(data, &off);
-    tmp.boss.pattern_step = net_rd_u8(data, &off);
-    tmp.boss.state_timer  = net_rd_f32(data, &off);
-
-    if (off + 1 > len) return;
-    uint8_t ec = net_rd_u8(data, &off);
-    if (ec > NET_MAX_SNAP_ENEMIES || off + (size_t)ec * 13u > len) return;
-    tmp.enemy_count = ec;
-    for (uint8_t i = 0; i < ec; ++i) {
-        NetEnemySnap *e = &tmp.enemies[i];
-        e->index  = net_rd_u8(data, &off);
-        e->kind   = net_rd_u8(data, &off);
-        e->hp     = net_rd_u8(data, &off);
-        e->max_hp = net_rd_u8(data, &off);
-        e->flags  = net_rd_u8(data, &off);
-        e->x      = net_rd_f32(data, &off);
-        e->y      = net_rd_f32(data, &off);
-    }
-
-    if (off + 1 > len) return;
-    uint8_t pc = net_rd_u8(data, &off);
-    if (pc > NET_MAX_SNAP_PICKUPS || off + (size_t)pc * 9u > len) return;
-    tmp.pickup_count = pc;
-    for (uint8_t i = 0; i < pc; ++i) {
-        NetPickupSnap *pk = &tmp.pickups[i];
-        pk->x       = net_rd_f32(data, &off);
-        pk->y       = net_rd_f32(data, &off);
-        pk->life_u8 = net_rd_u8(data, &off);
-    }
-
-    if (off + 1 > len) return;
-    uint8_t prc = net_rd_u8(data, &off);
-    if (prc > NET_MAX_SNAP_PROJS || off + (size_t)prc * 18u > len) return;
-    tmp.proj_count = prc;
-    for (uint8_t i = 0; i < prc; ++i) {
-        NetProjSnap *pr = &tmp.projs[i];
-        pr->kind       = net_rd_u8(data, &off);
-        pr->owner_slot = (int8_t)net_rd_u8(data, &off);
-        pr->x          = net_rd_f32(data, &off);
-        pr->y          = net_rd_f32(data, &off);
-        pr->vx         = net_rd_f32(data, &off);
-        pr->vy         = net_rd_f32(data, &off);
-    }
-
-    s->latest_snap = tmp;
-    s->last_snap_tick = tmp.tick;
-    s->has_new_snap = true;
-}
-
-static void parse_fx_event(NetSession *s, const uint8_t *data, size_t len) {
-    if (len < 2) return;
-
-    size_t off = 1; /* skip pkt_type */
-    uint8_t fx_type = net_rd_u8(data, &off);
-
-    NetFxEvent ev;
-    memset(&ev, 0, sizeof(ev));
-    ev.type = (NetFxType)fx_type;
-
-    switch (ev.type) {
-        case NET_FX_VFX:
-            if (len < 12) return;
-            ev.subtype = net_rd_u8(data, &off);
-            ev.flags   = net_rd_u8(data, &off);
-            ev.x       = net_rd_f32(data, &off);
-            ev.y       = net_rd_f32(data, &off);
-            fx_queue_push(s, &ev);
-            break;
-
-        case NET_FX_POPTEXT: {
-            if (len < 12) return;
-            ev.flags = net_rd_u8(data, &off);
-            ev.x     = net_rd_f32(data, &off);
-            ev.y     = net_rd_f32(data, &off);
-            uint8_t tlen = net_rd_u8(data, &off);
-            if (tlen >= (uint8_t)NET_FX_TEXT_MAX || off + (size_t)tlen > len) {
-                return;
-            }
-            if (tlen > 0) {
-                memcpy(ev.text, data + off, tlen);
-            }
-            ev.text[tlen] = '\0';
-            fx_queue_push(s, &ev);
-            break;
-        }
-
-        case NET_FX_HITFRAME:
-            if (len < 19) return;
-            ev.flags = net_rd_u8(data, &off);
-            ev.x     = net_rd_f32(data, &off);
-            ev.y     = net_rd_f32(data, &off);
-            ev.a     = net_rd_f32(data, &off);
-            ev.b     = net_rd_f32(data, &off);
-            fx_queue_push(s, &ev);
-            break;
-
-        case NET_FX_SFX:
-            if (len < 11) return;
-            ev.subtype = net_rd_u8(data, &off);
-            ev.a       = net_rd_f32(data, &off);
-            ev.b       = net_rd_f32(data, &off);
-            fx_queue_push(s, &ev);
-            break;
-
-        case NET_FX_NONE:
-        default:
-            break;
-    }
-}
-
-static void handle_packet(NetSession *s, const NetTransportEvent *ev) {
-    if (ev->data_len < 1) return;
-    s->packets_recv++;
-
-    size_t off = 0;
-    uint8_t pkt_type = net_rd_u8(ev->data, &off);
-
-    switch ((NetPacketType)pkt_type) {
-        case NET_PKT_HELLO:
-            if (s->role == NET_ROLE_HOST && ev->data_len >= 4) {
-                uint16_t ver = net_rd_u16(ev->data, &off);
-                uint8_t c_ready = net_rd_u8(ev->data, &off);
-                if (ver != LUMPER_NET_PROTOCOL_VER) {
-                    snprintf(s->status_text, sizeof(s->status_text),
-                             "Version mismatch from Client (v%u)", (unsigned int)ver);
-                    return;
-                }
-                s->handshake_complete = true;
-                s->remote_ready = (c_ready != 0);
-                s->state = NET_STATE_CONNECTED;
-                send_welcome(s);
-                snprintf(s->status_text, sizeof(s->status_text),
-                         "P2 Connected! Press DEPLOY CO-OP MISSION to launch.");
-            }
-            break;
-
-        case NET_PKT_WELCOME:
-            if (s->role == NET_ROLE_CLIENT && ev->data_len >= 6) {
-                uint16_t ver = net_rd_u16(ev->data, &off);
-                uint8_t slot = net_rd_u8(ev->data, &off);
-                uint8_t stage = net_rd_u8(ev->data, &off);
-                uint8_t h_ready = net_rd_u8(ev->data, &off);
-                if (ver != LUMPER_NET_PROTOCOL_VER) {
-                    snprintf(s->status_text, sizeof(s->status_text),
-                             "Host version mismatch (v%u)", (unsigned int)ver);
-                    return;
-                }
-                s->local_slot = (int)slot;
-                if (stage >= 1 && stage <= LUMPER_TOTAL_LEVELS) {
-                    s->lobby_level = (int)stage;
-                }
-                s->remote_ready = (h_ready != 0);
-                s->handshake_complete = true;
-                s->state = NET_STATE_CONNECTED;
-                send_lobby_state(s);
-                snprintf(s->status_text, sizeof(s->status_text),
-                         "Connected to Host! Waiting for Host to deploy...");
-            }
-            break;
-
-        case NET_PKT_LOBBY_STATE:
-            if (ev->data_len >= 3) {
-                uint8_t r_ready = net_rd_u8(ev->data, &off);
-                uint8_t stage = net_rd_u8(ev->data, &off);
-                s->remote_ready = (r_ready != 0);
-                if (s->role == NET_ROLE_CLIENT && stage >= 1 && stage <= LUMPER_TOTAL_LEVELS) {
-                    s->lobby_level = (int)stage;
-                }
-                if (s->role == NET_ROLE_HOST) {
-                    snprintf(s->status_text, sizeof(s->status_text),
-                             s->remote_ready
-                                 ? "P2 Ready! Press DEPLOY CO-OP MISSION."
-                                 : "P2 connected (not ready yet).");
-                }
-            }
-            break;
-
-        case NET_PKT_START_GAME:
-            if (s->role == NET_ROLE_CLIENT && ev->data_len >= 6) {
-                uint8_t level_id = net_rd_u8(ev->data, &off);
-                uint32_t seed = net_rd_u32(ev->data, &off);
-                if (level_id != LUMPER_NET_LEVEL_CREDITS &&
-                    (level_id < 1 || level_id > LUMPER_TOTAL_LEVELS)) {
-                    level_id = 1;
-                }
-                s->start_level_id = (int)level_id;
-                if (level_id != LUMPER_NET_LEVEL_CREDITS) {
-                    s->lobby_level = (int)level_id;
-                }
-                s->session_seed = seed;
-                s->start_game_received = true;
-                net_session_reset_gameplay_sync(s);
-                snprintf(s->status_text, sizeof(s->status_text),
-                         (level_id == LUMPER_NET_LEVEL_CREDITS)
-                             ? "Host entered Credits!"
-                             : "Host launched Stage 0%d!",
-                         s->start_level_id);
-            }
-            break;
-
-        case NET_PKT_CLIENT_INPUT:
-            if (s->role == NET_ROLE_HOST && ev->data_len >= 7) {
-                uint32_t seq = net_rd_u32(ev->data, &off);
-                uint16_t mask = net_rd_u16(ev->data, &off);
-                if (!s->has_remote_input || seq >= s->remote_input_seq || (s->remote_input_seq - seq) > 60u) {
-                    s->remote_input_seq = seq;
-                    s->remote_input_mask = mask;
-                    s->has_remote_input = true;
-                }
-            }
-            break;
-
-        case NET_PKT_WORLD_SNAP:
-            if (s->role == NET_ROLE_CLIENT) {
-                parse_world_snap(s, ev->data, ev->data_len);
-            }
-            break;
-
-        case NET_PKT_FX_EVENT:
-            if (s->role == NET_ROLE_CLIENT) {
-                parse_fx_event(s, ev->data, ev->data_len);
-            }
-            break;
-
-        default:
-            break;
-    }
-}
-
-void net_session_update(NetSession *s) {
-    if (!s || !s->transport) return;
-
-    NetTransportEvent ev;
-    int guard = 0;
-    while (guard < 96 && net_transport_poll(s->transport, &ev)) {
-        guard++;
-        switch (ev.type) {
-            case NET_EV_CONNECT:
-                s->peer_connected = true;
-                if (s->role == NET_ROLE_CLIENT) {
-                    send_hello(s);
-                    snprintf(s->status_text, sizeof(s->status_text),
-                             "Link established - completing handshake...");
-                } else {
-                    snprintf(s->status_text, sizeof(s->status_text),
-                             "Peer incoming - verifying handshake...");
-                }
-                break;
-
-            case NET_EV_DISCONNECT:
-                s->peer_connected = false;
-                s->handshake_complete = false;
-                s->remote_ready = false;
-                s->rtt_ms = 0;
-                s->remote_input_mask = 0;
-                s->has_remote_input = false;
-                if (s->role == NET_ROLE_HOST) {
-                    s->state = NET_STATE_HOSTING_WAIT;
-                    snprintf(s->status_text, sizeof(s->status_text),
-                             "P2 disconnected. Waiting on UDP :%u ...", (unsigned int)s->port);
-                } else {
-                    net_transport_destroy(s->transport);
-                    s->transport = NULL;
-                    s->role = NET_ROLE_NONE;
-                    s->state = NET_STATE_ERROR;
-                    snprintf(s->status_text, sizeof(s->status_text),
-                             "Disconnected from Host (timeout or closed).");
-                    return;
-                }
-                break;
-
-            case NET_EV_PACKET:
-                handle_packet(s, &ev);
-                break;
-
-            case NET_EV_NONE:
-            default:
-                break;
-        }
-    }
-
-    if (s->peer_connected && s->transport) {
-        s->rtt_ms = net_transport_get_rtt_ms(s->transport);
-    }
-}
-
-void net_session_flush(NetSession *s) {
-    if (s && s->transport) {
-        net_transport_flush(s->transport);
-    }
-}
-
-void net_session_set_ready(NetSession *s, bool ready) {
-    if (!s) return;
-    s->local_ready = ready;
-    if (s->handshake_complete) {
-        send_lobby_state(s);
-    }
-}
-
-void net_session_set_level(NetSession *s, int level_id) {
-    if (!s) return;
-    if (level_id < 1) level_id = 1;
-    if (level_id > LUMPER_TOTAL_LEVELS) level_id = LUMPER_TOTAL_LEVELS;
-    s->lobby_level = level_id;
-    if (s->role == NET_ROLE_HOST && s->handshake_complete) {
-        send_lobby_state(s);
-    }
-}
-
-static bool send_start_packet(NetSession *s, uint8_t level_code) {
-    if (!s || s->role != NET_ROLE_HOST || !s->handshake_complete || !s->peer_connected) {
-        return false;
-    }
-
-    s->session_seed = 0x4C554D50u ^ ((uint32_t)level_code * 1013u);
-    net_session_reset_gameplay_sync(s);
-
-    uint8_t buf[16];
-    size_t off = 0;
-    net_wr_u8(buf, &off, (uint8_t)NET_PKT_START_GAME);
-    net_wr_u8(buf, &off, level_code);
-    net_wr_u32(buf, &off, s->session_seed);
-
-    if (net_transport_send(s->transport, NET_CH_RELIABLE, buf, off, true)) {
-        s->packets_sent++;
-        net_transport_flush(s->transport);
-        return true;
-    }
-    return false;
-}
-
-bool net_session_host_launch_game(NetSession *s, int level_id) {
-    if (level_id < 1) level_id = 1;
-    if (level_id > LUMPER_TOTAL_LEVELS) level_id = LUMPER_TOTAL_LEVELS;
-    if (s) s->lobby_level = level_id;
-    return send_start_packet(s, (uint8_t)level_id);
-}
-
-bool net_session_host_launch_credits(NetSession *s) {
-    return send_start_packet(s, (uint8_t)LUMPER_NET_LEVEL_CREDITS);
-}
-
-bool net_session_consume_start_game(NetSession *s, int *out_level_id) {
-    if (!s || !s->start_game_received) {
-        return false;
-    }
-    s->start_game_received = false;
-    if (out_level_id) {
-        *out_level_id = s->start_level_id;
-    }
-    return true;
-}
-
-bool net_session_is_active(const NetSession *s) {
-    return (s != NULL && s->transport != NULL && s->state != NET_STATE_IDLE);
-}
-
-void net_session_send_client_input(NetSession *s, uint16_t input_mask) {
-    if (!s || s->role != NET_ROLE_CLIENT || !s->peer_connected || !s->transport) {
-        return;
-    }
-    s->local_input_seq++;
-
-    uint8_t buf[12];
-    size_t off = 0;
-    net_wr_u8(buf, &off, (uint8_t)NET_PKT_CLIENT_INPUT);
-    net_wr_u32(buf, &off, s->local_input_seq);
-    net_wr_u16(buf, &off, input_mask);
-
-    if (net_transport_send(s->transport, NET_CH_UNRELIABLE, buf, off, false)) {
-        s->packets_sent++;
-    }
-}
-
-uint16_t net_session_get_remote_input_mask(const NetSession *s) {
-    if (!s || !s->peer_connected || !s->has_remote_input) {
-        return 0u;
-    }
-    return s->remote_input_mask;
-}
-
-void net_session_send_world_snap(NetSession *s, const NetWorldSnap *snap) {
-    if (!s || !snap || s->role != NET_ROLE_HOST || !s->peer_connected || !s->transport) {
-        return;
-    }
-
-    uint8_t buf[LUMPER_NET_MAX_PACKET];
-    size_t off = 0;
-
-    net_wr_u8(buf, &off, (uint8_t)NET_PKT_WORLD_SNAP);
-    net_wr_u32(buf, &off, snap->tick);
-    net_wr_f32(buf, &off, snap->stage_time_sec);
-    net_wr_u8(buf, &off, snap->level_id);
-    net_wr_u8(buf, &off, snap->screen_state);
-    net_wr_u8(buf, &off, snap->world_flags);
-
-    for (int i = 0; i < 2; ++i) {
-        const NetPlayerSnap *p = &snap->players[i];
-        net_wr_f32(buf, &off, p->x);
-        net_wr_f32(buf, &off, p->y);
-        net_wr_f32(buf, &off, p->vx);
-        net_wr_f32(buf, &off, p->vy);
-        net_wr_u8(buf, &off, p->hp);
-        net_wr_u8(buf, &off, p->max_hp);
-        net_wr_u8(buf, &off, p->anim);
-        net_wr_u8(buf, &off, p->charge_tier);
-        net_wr_u8(buf, &off, p->charge_pct_u8);
-        net_wr_u8(buf, &off, p->flags);
-        net_wr_f32(buf, &off, p->death_timer);
-    }
-
-    net_wr_u8(buf, &off, snap->boss.type);
-    net_wr_u8(buf, &off, snap->boss.state);
-    net_wr_u16(buf, &off, snap->boss.hp);
-    net_wr_u16(buf, &off, snap->boss.max_hp);
-    net_wr_f32(buf, &off, snap->boss.x);
-    net_wr_f32(buf, &off, snap->boss.y);
-    net_wr_u8(buf, &off, snap->boss.flags);
-    net_wr_u8(buf, &off, snap->boss.pattern_step);
-    net_wr_f32(buf, &off, snap->boss.state_timer);
-
-    uint8_t ec = snap->enemy_count;
-    if (ec > NET_MAX_SNAP_ENEMIES) ec = NET_MAX_SNAP_ENEMIES;
-    net_wr_u8(buf, &off, ec);
-    for (uint8_t i = 0; i < ec; ++i) {
-        const NetEnemySnap *e = &snap->enemies[i];
-        net_wr_u8(buf, &off, e->index);
-        net_wr_u8(buf, &off, e->kind);
-        net_wr_u8(buf, &off, e->hp);
-        net_wr_u8(buf, &off, e->max_hp);
-        net_wr_u8(buf, &off, e->flags);
-        net_wr_f32(buf, &off, e->x);
-        net_wr_f32(buf, &off, e->y);
-    }
-
-    uint8_t pc = snap->pickup_count;
-    if (pc > NET_MAX_SNAP_PICKUPS) pc = NET_MAX_SNAP_PICKUPS;
-    net_wr_u8(buf, &off, pc);
-    for (uint8_t i = 0; i < pc; ++i) {
-        const NetPickupSnap *pk = &snap->pickups[i];
-        net_wr_f32(buf, &off, pk->x);
-        net_wr_f32(buf, &off, pk->y);
-        net_wr_u8(buf, &off, pk->life_u8);
-    }
-
-    uint8_t prc = snap->proj_count;
-    if (prc > NET_MAX_SNAP_PROJS) prc = NET_MAX_SNAP_PROJS;
-    net_wr_u8(buf, &off, prc);
-    for (uint8_t i = 0; i < prc; ++i) {
-        const NetProjSnap *pr = &snap->projs[i];
-        net_wr_u8(buf, &off, pr->kind);
-        net_wr_u8(buf, &off, (uint8_t)pr->owner_slot);
-        net_wr_f32(buf, &off, pr->x);
-        net_wr_f32(buf, &off, pr->y);
-        net_wr_f32(buf, &off, pr->vx);
-        net_wr_f32(buf, &off, pr->vy);
-    }
-
-    if (off <= LUMPER_NET_MAX_PACKET &&
-        net_transport_send(s->transport, NET_CH_UNRELIABLE, buf, off, false)) {
-        s->packets_sent++;
-    }
-}
-
-bool net_session_consume_world_snap(NetSession *s, NetWorldSnap *out_snap) {
-    if (!s || !out_snap || !s->has_new_snap) {
-        return false;
-    }
-    *out_snap = s->latest_snap;
-    s->has_new_snap = false;
-    return true;
-}
-
-void net_session_emit_vfx(NetSession *s, uint8_t vfx_kind, float x, float y, int facing) {
-    if (!can_host_emit_fx(s)) return;
-
-    uint8_t buf[16];
-    size_t off = 0;
-    net_wr_u8(buf, &off, (uint8_t)NET_PKT_FX_EVENT);
-    net_wr_u8(buf, &off, (uint8_t)NET_FX_VFX);
-    net_wr_u8(buf, &off, vfx_kind);
-    net_wr_u8(buf, &off, (facing < 0) ? 1u : 0u);
-    net_wr_f32(buf, &off, x);
-    net_wr_f32(buf, &off, y);
-
-    if (net_transport_send(s->transport, NET_CH_RELIABLE, buf, off, true)) {
-        s->packets_sent++;
-    }
-}
-
-void net_session_emit_poptext(NetSession *s, const char *text, float x, float y, bool heavy) {
-    if (!can_host_emit_fx(s) || !text || !*text) return;
-
-    size_t slen = strlen(text);
-    if (slen >= (size_t)NET_FX_TEXT_MAX) {
-        slen = (size_t)(NET_FX_TEXT_MAX - 1);
-    }
-
-    uint8_t buf[48];
-    size_t off = 0;
-    net_wr_u8(buf, &off, (uint8_t)NET_PKT_FX_EVENT);
-    net_wr_u8(buf, &off, (uint8_t)NET_FX_POPTEXT);
-    net_wr_u8(buf, &off, heavy ? 1u : 0u);
-    net_wr_f32(buf, &off, x);
-    net_wr_f32(buf, &off, y);
-    net_wr_u8(buf, &off, (uint8_t)slen);
-    memcpy(buf + off, text, slen);
-    off += slen;
-
-    if (net_transport_send(s->transport, NET_CH_RELIABLE, buf, off, true)) {
-        s->packets_sent++;
-    }
-}
-
-void net_session_emit_hitframe(NetSession *s,
-                               float world_x,
-                               float world_y,
-                               float strength,
-                               bool include_invert,
-                               float hitstop_sec) {
-    if (!can_host_emit_fx(s)) return;
-
-    uint8_t buf[24];
-    size_t off = 0;
-    net_wr_u8(buf, &off, (uint8_t)NET_PKT_FX_EVENT);
-    net_wr_u8(buf, &off, (uint8_t)NET_FX_HITFRAME);
-    net_wr_u8(buf, &off, include_invert ? 1u : 0u);
-    net_wr_f32(buf, &off, world_x);
-    net_wr_f32(buf, &off, world_y);
-    net_wr_f32(buf, &off, strength);
-    net_wr_f32(buf, &off, hitstop_sec);
-
-    if (net_transport_send(s->transport, NET_CH_RELIABLE, buf, off, true)) {
-        s->packets_sent++;
-    }
-}
-
-void net_session_emit_sfx(NetSession *s, uint8_t sfx_id, float pitch, float volume) {
-    if (!can_host_emit_fx(s)) return;
-
-    uint8_t buf[16];
-    size_t off = 0;
-    net_wr_u8(buf, &off, (uint8_t)NET_PKT_FX_EVENT);
-    net_wr_u8(buf, &off, (uint8_t)NET_FX_SFX);
-    net_wr_u8(buf, &off, sfx_id);
-    net_wr_f32(buf, &off, pitch);
-    net_wr_f32(buf, &off, volume);
-
-    if (net_transport_send(s->transport, NET_CH_UNRELIABLE, buf, off, false)) {
-        s->packets_sent++;
-    }
-}
-
-bool net_session_pop_fx_event(NetSession *s, NetFxEvent *out_ev) {
-    if (!s || !out_ev || s->fx_count == 0u) {
-        return false;
-    }
-    *out_ev = s->fx_queue[s->fx_head];
-    s->fx_head = (s->fx_head + 1u) % (uint32_t)NET_FX_QUEUE_CAP;
-    s->fx_count--;
-    return true;
-}
-'@
-
-# 4. src/audio/audio.h
-Write-Utf8File "src/audio/audio.h" @'
-#ifndef LUMPER_AUDIO_H
-#define LUMPER_AUDIO_H
-
-#include <raylib.h>
-#include <stdbool.h>
-
-struct NetSession;
-
-typedef enum SfxId {
-    SFX_UI_MOVE = 0,
-    SFX_UI_CONFIRM,
-    SFX_UI_CANCEL,
-    SFX_UI_PAUSE_OPEN,
-    SFX_UI_PAUSE_CLOSE,
-    SFX_UI_ERROR,
-    SFX_JUMP,
-    SFX_WALL_JUMP,
-    SFX_DASH,
-    SFX_LAND,
-    SFX_PLAYER_HURT,
-    SFX_BUSTER_SHOT,
-    SFX_CHARGE_SHOT,
-    SFX_CHARGE_READY,
-    SFX_ENEMY_SHOT,
-    SFX_EXPLOSION_SMALL,
-    SFX_EXPLOSION_BIG,
-    SFX_HIT_CONFIRM,
-    SFX_HIT_FRAME_HEAVY,
-    SFX_PICKUP,
-    SFX_STAGE_CLEAR,
-    SFX_GAME_OVER,
-    SFX_BOSS_DOOR,
-    SFX_COUNT
-} SfxId;
-
-typedef struct AudioSystem {
-    bool ready;
-    float master_volume;
-    Sound sounds[SFX_COUNT];
-    bool loaded[SFX_COUNT];
-    struct NetSession *net_broadcast;
-} AudioSystem;
-
-void audio_init(AudioSystem *audio);
-void audio_shutdown(AudioSystem *audio);
-void audio_set_net_broadcast(AudioSystem *audio, struct NetSession *net);
-void audio_play_sfx(const AudioSystem *audio, SfxId id);
-void audio_play_sfx_pitch(const AudioSystem *audio, SfxId id, float pitch, float volume);
-
-#endif /* LUMPER_AUDIO_H */
-'@
-
-# 5. src/audio/audio.c
-Write-Utf8File "src/audio/audio.c" @'
 #include "audio/audio.h"
-#include "net/net.h"
-
-#include <stdint.h>
-#include <string.h>
-
-static const char *k_sfx_paths[SFX_COUNT] = {
-    "assets/sfx/ui/ui_move.ogg",
-    "assets/sfx/ui/ui_confirm.ogg",
-    "assets/sfx/ui/ui_cancel.ogg",
-    "assets/sfx/ui/ui_pause_open.ogg",
-    "assets/sfx/ui/ui_pause_close.ogg",
-    "assets/sfx/ui/ui_error.ogg",
-    "assets/sfx/digital/jump.ogg",
-    "assets/sfx/digital/wall_jump.ogg",
-    "assets/sfx/digital/dash.ogg",
-    "assets/sfx/impact/land.ogg",
-    "assets/sfx/digital/player_hurt.ogg",
-    "assets/sfx/scifi/buster_shot.ogg",
-    "assets/sfx/scifi/charge_shot.ogg",
-    "assets/sfx/digital/charge_ready.ogg",
-    "assets/sfx/scifi/enemy_shot.ogg",
-    "assets/sfx/scifi/explosion_small.ogg",
-    "assets/sfx/scifi/explosion_big.ogg",
-    "assets/sfx/impact/hit_confirm.ogg",
-    "assets/sfx/impact/hit_frame_heavy.ogg",
-    "assets/sfx/digital/pickup.ogg",
-    "assets/sfx/digital/stage_clear.ogg",
-    "assets/sfx/digital/game_over.ogg",
-    "assets/sfx/scifi/boss_door.ogg"
-};
-
-static bool audio_should_broadcast_sfx(SfxId id) {
-    if (id <= SFX_UI_ERROR || id >= SFX_COUNT) {
-        return false;
-    }
-    /* Stage Clear and Game Over jingles are triggered locally on screen transitions */
-    if (id == SFX_STAGE_CLEAR || id == SFX_GAME_OVER) {
-        return false;
-    }
-    return true;
-}
-
-void audio_init(AudioSystem *audio) {
-    memset(audio, 0, sizeof(*audio));
-    audio->master_volume = 0.70f;
-
-    InitAudioDevice();
-    if (!IsAudioDeviceReady()) {
-        return;
-    }
-
-    SetMasterVolume(audio->master_volume);
-    audio->ready = true;
-
-    for (int i = 0; i < SFX_COUNT; ++i) {
-        if (FileExists(k_sfx_paths[i])) {
-            Sound s = LoadSound(k_sfx_paths[i]);
-            if (s.frameCount > 0) {
-                audio->sounds[i] = s;
-                audio->loaded[i] = true;
-            }
-        }
-    }
-}
-
-void audio_shutdown(AudioSystem *audio) {
-    if (!audio->ready) {
-        return;
-    }
-    for (int i = 0; i < SFX_COUNT; ++i) {
-        if (audio->loaded[i]) {
-            UnloadSound(audio->sounds[i]);
-            audio->loaded[i] = false;
-        }
-    }
-    CloseAudioDevice();
-    audio->ready = false;
-}
-
-void audio_set_net_broadcast(AudioSystem *audio, struct NetSession *net) {
-    if (!audio) return;
-    audio->net_broadcast = net;
-}
-
-void audio_play_sfx(const AudioSystem *audio, SfxId id) {
-    audio_play_sfx_pitch(audio, id, 1.0f, 0.80f);
-}
-
-void audio_play_sfx_pitch(const AudioSystem *audio, SfxId id, float pitch, float volume) {
-    if (!audio || id < 0 || id >= SFX_COUNT) {
-        return;
-    }
-    if (audio->net_broadcast && audio_should_broadcast_sfx(id)) {
-        net_session_emit_sfx(audio->net_broadcast, (uint8_t)id, pitch, volume);
-    }
-    if (!audio->ready || !audio->loaded[id]) {
-        return;
-    }
-    SetSoundPitch(audio->sounds[id], pitch);
-    SetSoundVolume(audio->sounds[id], volume);
-    PlaySound(audio->sounds[id]);
-}
-'@
-
-# 6. src/entities/projectile.h
-Write-Utf8File "src/entities/projectile.h" @'
-#ifndef LUMPER_PROJECTILE_H
-#define LUMPER_PROJECTILE_H
-
 #include "core/assets.h"
+#include "entities/projectile.h"
+#include "input/input.h"
 #include "levels/level.h"
+#include "net/net.h"
+#include "physics/physics.h"
+#include "render/renderer.h"
 
 #include <raylib.h>
 #include <stdbool.h>
+#include <stdint.h>
 
-struct NetSession;
+#define PLAYER_MAX_AFTERIMAGES 6
+#define PLAYER_MAX_DUST        12
+#define PLAYER_DEATH_ORBS      16
+#define PLAYER_DEATH_DURATION  1.15f
+#define PLAYER_COOP_REVIVE_SEC 6.00f
+#define PLAYER_REVIVE_INVULN   2.00f
 
-#define MAX_PROJECTILES 80
-#define MAX_VFX_BURSTS  64
-#define MAX_POP_TEXTS   24
+#define PLAYER_CHARGE_T1_SEC   0.45f
+#define PLAYER_CHARGE_T2_SEC   1.10f
 
-typedef enum ProjectileKind {
-    PROJ_PLAYER_PELLET = 0,
-    PROJ_PLAYER_CHARGE1,
-    PROJ_PLAYER_CHARGE2,
-    PROJ_ENEMY_ORB,
-    PROJ_ENEMY_SHOCKWAVE,
-    PROJ_ENEMY_LASER
-} ProjectileKind;
+typedef enum PlayerAnimState {
+    PANIM_IDLE = 0,
+    PANIM_RUN,
+    PANIM_JUMP,
+    PANIM_FALL,
+    PANIM_WALL_SLIDE,
+    PANIM_DASH,
+    PANIM_HURT,
+    PANIM_DEATH
+} PlayerAnimState;
 
-typedef enum VfxKind {
-    VFX_MUZZLE = 0,
-    VFX_IMPACT,
-    VFX_SPARKS,
-    VFX_EXPLOSION_SMALL,
-    VFX_EXPLOSION_BIG
-} VfxKind;
-
-typedef struct Projectile {
+typedef struct DashGhost {
     bool active;
-    ProjectileKind kind;
-    int owner_slot; /* 0/1 for players, -1 for enemies/bosses */
-    float x;
-    float y;
-    float vx;
-    float vy;
-    float w;
-    float h;
-    int damage;
-    float life;
-    float anim_time;
-    bool piercing_on_kill;
-} Projectile;
-
-typedef struct VfxBurst {
-    bool active;
-    VfxKind kind;
     float x;
     float y;
     int facing;
-    float timer;
-    float duration;
-} VfxBurst;
+    float life;
+    float max_life;
+} DashGhost;
 
-typedef struct PopText {
+typedef struct DustBurst {
     bool active;
-    char text[24];
     float x;
     float y;
+    float vx;
     float vy;
     float timer;
     float duration;
-    bool heavy;
-} PopText;
+    int facing;
+} DustBurst;
 
-typedef struct ProjectilePool {
-    Projectile items[MAX_PROJECTILES];
-    VfxBurst vfx[MAX_VFX_BURSTS];
-    PopText popups[MAX_POP_TEXTS];
-    struct NetSession *net_broadcast;
-} ProjectilePool;
+typedef struct DeathOrb {
+    bool active;
+    float x;
+    float y;
+    float vx;
+    float vy;
+    float radius;
+} DeathOrb;
 
-void projectile_pool_init(ProjectilePool *pool);
-void projectile_pool_set_net_broadcast(ProjectilePool *pool, struct NetSession *net);
-bool projectile_spawn(ProjectilePool *pool,
-                      ProjectileKind kind,
-                      int owner_slot,
-                      float x,
-                      float y,
-                      float vx,
-                      float vy);
-int projectile_count_by_owner(const ProjectilePool *pool, int owner_slot, bool pellets_only);
-void vfx_spawn(ProjectilePool *pool, VfxKind kind, float x, float y, int facing);
-void pop_text_spawn(ProjectilePool *pool, const char *text, float x, float y, bool heavy);
+typedef struct Player {
+    int slot; /* 0 = P1 Cyan, 1 = P2 Crimson */
+    PhysicsBody body;
+    Color tint;
 
-void projectile_pool_update(ProjectilePool *pool, const Level *lvl, float dt);
-void projectile_pool_update_fx_only(ProjectilePool *pool, float dt);
-void projectile_pool_render(const ProjectilePool *pool, const Assets *assets, Vector2 cam_pos);
+    int hp;
+    int max_hp;
+    int facing;
 
-#endif /* LUMPER_PROJECTILE_H */
+    /* Mega Man X Movement Timers */
+    float coyote_timer;
+    float jump_buffer_timer;
+    float wall_coyote_timer;
+    int last_wall_dir;
+    float wall_jump_lock_timer;
+    bool wall_sliding;
+    int wall_slide_dir;
+
+    /* Dash & Air-Dash */
+    bool is_dashing;
+    bool is_air_dashing;
+    bool air_dash_available;
+    bool dash_jumping;
+    float dash_timer;
+    float dash_cooldown_timer;
+    int dash_dir;
+    float drop_oneway_timer;
+
+    /* Buster & 2-Tier Charge Shot */
+    float fire_cooldown;
+    float charge_time;
+    int charge_tier;
+    float shoot_flash_timer;
+
+    /* Damage, Death Animation & Respawn */
+    float invuln_timer;
+    float hurt_lock_timer;
+    Vector2 safe_pos;
+    bool reached_goal;
+    bool dead;
+    bool death_fx_started;
+    float death_timer;
+    DeathOrb death_orbs[PLAYER_DEATH_ORBS];
+
+    /* Animation & VFX */
+    PlayerAnimState anim;
+    float anim_timer;
+    float ghost_spawn_timer;
+    float wall_dust_timer;
+    DashGhost ghosts[PLAYER_MAX_AFTERIMAGES];
+    DustBurst dust[PLAYER_MAX_DUST];
+} Player;
+
+void player_init(Player *p, int slot, Vector2 spawn_pos);
+void player_kill(Player *p, ProjectilePool *proj, const AudioSystem *audio,
+                 Renderer *renderer, const InputState *in);
+bool player_death_anim_done(const Player *p);
+float player_revive_remaining(const Player *p);
+bool player_revive(Player *fallen,
+                   const Player *survivor,
+                   const Level *lvl,
+                   ProjectilePool *proj,
+                   const AudioSystem *audio);
+
+void player_apply_damage(Player *p,
+                         int dmg,
+                         float knock_dir,
+                         const AudioSystem *audio,
+                         Renderer *renderer,
+                         const InputState *in);
+void player_update(Player *p,
+                   const InputState *in,
+                   const Level *lvl,
+                   ProjectilePool *proj,
+                   const AudioSystem *audio,
+                   Renderer *renderer,
+                   bool accept_input,
+                   float dt);
+
+/* Client-side snapshot application & local trail/death visuals */
+void player_pack_net_snap(const Player *p, NetPlayerSnap *out);
+void player_apply_net_snap(Player *p, const NetPlayerSnap *snap, const AudioSystem *audio);
+void player_update_client_visuals(Player *p, float dt);
+
+void player_render(const Player *p, const Assets *assets, Vector2 cam_pos);
+
+#endif /* LUMPER_PLAYER_H */
 '@
 
-# 7. src/entities/projectile.c
-Write-Utf8File "src/entities/projectile.c" @'
-#include "entities/projectile.h"
-#include "net/net.h"
+# 2. src/entities/player.c
+Write-Utf8File "src/entities/player.c" @'
+#include "entities/player.h"
 
 #include <math.h>
-#include <stdint.h>
 #include <string.h>
 
-void projectile_pool_init(ProjectilePool *pool) {
-    struct NetSession *saved_net = pool->net_broadcast;
-    memset(pool, 0, sizeof(*pool));
-    pool->net_broadcast = saved_net;
-}
+/* Mega Man X Movement Tuning */
+#define P_HITBOX_W           12.0f
+#define P_HITBOX_H           20.0f
+#define P_GRAVITY            880.0f
+#define P_MAX_FALL           350.0f
+#define P_RUN_SPEED          134.0f
+#define P_DASH_JUMP_SPEED    222.0f
+#define P_GROUND_ACCEL       1650.0f
+#define P_GROUND_DECEL       1850.0f
+#define P_AIR_ACCEL          1550.0f
+#define P_AIR_DECEL          420.0f
 
-void projectile_pool_set_net_broadcast(ProjectilePool *pool, struct NetSession *net) {
-    if (!pool) return;
-    pool->net_broadcast = net;
-}
+#define P_JUMP_VEL           -325.0f
+#define P_JUMP_CUT_MULT      0.45f
+#define P_COYOTE_SEC         0.09f
+#define P_JUMP_BUFFER_SEC    0.10f
 
-bool projectile_spawn(ProjectilePool *pool,
-                      ProjectileKind kind,
-                      int owner_slot,
-                      float x,
-                      float y,
-                      float vx,
-                      float vy) {
-    for (int i = 0; i < MAX_PROJECTILES; ++i) {
-        if (!pool->items[i].active) {
-            Projectile *p = &pool->items[i];
-            memset(p, 0, sizeof(*p));
-            p->active = true;
-            p->kind = kind;
-            p->owner_slot = owner_slot;
-            p->vx = vx;
-            p->vy = vy;
+#define P_WALL_SLIDE_SPEED   50.0f
+#define P_WALL_COYOTE_SEC    0.10f
+#define P_WALL_JUMP_VX       148.0f
+#define P_WALL_DASH_JUMP_VX  242.0f
+#define P_WALL_JUMP_VY       -318.0f
+#define P_WALL_JUMP_LOCK     0.075f
 
-            switch (kind) {
-                case PROJ_PLAYER_CHARGE2:
-                    p->w = 22.0f;
-                    p->h = 14.0f;
-                    p->damage = 8;
-                    p->life = 1.15f;
-                    p->piercing_on_kill = true;
-                    break;
-                case PROJ_PLAYER_CHARGE1:
-                    p->w = 14.0f;
-                    p->h = 8.0f;
-                    p->damage = 3;
-                    p->life = 0.95f;
-                    break;
-                case PROJ_ENEMY_SHOCKWAVE:
-                    p->w = 14.0f;
-                    p->h = 12.0f;
-                    p->damage = 4;
-                    p->life = 2.40f;
-                    break;
-                case PROJ_ENEMY_LASER:
-                    p->w = 18.0f;
-                    p->h = 6.0f;
-                    p->damage = 4;
-                    p->life = 2.20f;
-                    break;
-                case PROJ_ENEMY_ORB:
-                    p->w = 7.0f;
-                    p->h = 7.0f;
-                    p->damage = 3;
-                    p->life = 2.40f;
-                    break;
-                case PROJ_PLAYER_PELLET:
-                default:
-                    p->w = 8.0f;
-                    p->h = 5.0f;
-                    p->damage = 1;
-                    p->life = 0.72f;
-                    break;
-            }
+#define P_DASH_SPEED         278.0f
+#define P_DASH_DURATION      0.22f
+#define P_AIR_DASH_DURATION  0.16f
+#define P_DASH_COOLDOWN      0.13f
 
-            p->x = x - p->w * 0.5f;
-            p->y = y - p->h * 0.5f;
-            return true;
-        }
+#define P_PELLET_SPEED       395.0f
+#define P_CHARGE1_SPEED      365.0f
+#define P_CHARGE2_SPEED      340.0f
+#define P_FIRE_COOLDOWN      0.11f
+
+static float approach(float val, float target, float delta) {
+    if (val < target) {
+        val += delta;
+        return (val > target) ? target : val;
     }
-    return false;
+    if (val > target) {
+        val -= delta;
+        return (val < target) ? target : val;
+    }
+    return target;
 }
 
-int projectile_count_by_owner(const ProjectilePool *pool, int owner_slot, bool pellets_only) {
-    int count = 0;
-    for (int i = 0; i < MAX_PROJECTILES; ++i) {
-        const Projectile *p = &pool->items[i];
-        if (!p->active || p->owner_slot != owner_slot) continue;
-        if (pellets_only && p->kind != PROJ_PLAYER_PELLET) continue;
-        count++;
-    }
-    return count;
-}
-
-void vfx_spawn(ProjectilePool *pool, VfxKind kind, float x, float y, int facing) {
-    if (!pool) return;
-
-    if (pool->net_broadcast) {
-        net_session_emit_vfx(pool->net_broadcast, (uint8_t)kind, x, y, facing);
-    }
-
-    for (int i = 0; i < MAX_VFX_BURSTS; ++i) {
-        if (!pool->vfx[i].active) {
-            VfxBurst *v = &pool->vfx[i];
-            v->active = true;
-            v->kind = kind;
-            v->x = x;
-            v->y = y;
-            v->facing = (facing < 0) ? -1 : 1;
-            v->timer = 0.0f;
-            switch (kind) {
-                case VFX_MUZZLE:          v->duration = 0.10f; break;
-                case VFX_IMPACT:          v->duration = 0.22f; break;
-                case VFX_SPARKS:          v->duration = 0.20f; break;
-                case VFX_EXPLOSION_SMALL: v->duration = 0.34f; break;
-                case VFX_EXPLOSION_BIG:   v->duration = 0.48f; break;
-                default:                  v->duration = 0.20f; break;
-            }
+static void spawn_dust(Player *p, float x, float y, float vx, float vy, int facing) {
+    for (int i = 0; i < PLAYER_MAX_DUST; ++i) {
+        if (!p->dust[i].active) {
+            p->dust[i].active = true;
+            p->dust[i].x = x;
+            p->dust[i].y = y;
+            p->dust[i].vx = vx;
+            p->dust[i].vy = vy;
+            p->dust[i].timer = 0.0f;
+            p->dust[i].duration = 0.24f;
+            p->dust[i].facing = facing;
             return;
         }
     }
 }
 
-void pop_text_spawn(ProjectilePool *pool, const char *text, float x, float y, bool heavy) {
-    if (!pool || !text) return;
-
-    if (pool->net_broadcast) {
-        net_session_emit_poptext(pool->net_broadcast, text, x, y, heavy);
-    }
-
-    int slot = -1;
-    for (int i = 0; i < MAX_POP_TEXTS; ++i) {
-        if (!pool->popups[i].active) {
-            slot = i;
-            break;
-        }
-    }
-    if (slot < 0) {
-        slot = 0;
-    }
-
-    PopText *pt = &pool->popups[slot];
-    memset(pt, 0, sizeof(*pt));
-    pt->active = true;
-    size_t len = strlen(text);
-    if (len >= sizeof(pt->text)) {
-        len = sizeof(pt->text) - 1;
-    }
-    memcpy(pt->text, text, len);
-    pt->text[len] = '\0';
-    pt->x = x;
-    pt->y = y;
-    pt->vy = heavy ? -46.0f : -34.0f;
-    pt->timer = 0.0f;
-    pt->duration = heavy ? 0.85f : 0.62f;
-    pt->heavy = heavy;
-}
-
-static void update_transient_fx(ProjectilePool *pool, float dt) {
-    for (int i = 0; i < MAX_VFX_BURSTS; ++i) {
-        VfxBurst *v = &pool->vfx[i];
-        if (!v->active) continue;
-        v->timer += dt;
-        if (v->timer >= v->duration) {
-            v->active = false;
-        }
-    }
-
-    for (int i = 0; i < MAX_POP_TEXTS; ++i) {
-        PopText *pt = &pool->popups[i];
-        if (!pt->active) continue;
-        pt->timer += dt;
-        pt->y += pt->vy * dt;
-        pt->vy *= 0.90f;
-        if (pt->timer >= pt->duration) {
-            pt->active = false;
+static void spawn_ghost(Player *p) {
+    for (int i = 0; i < PLAYER_MAX_AFTERIMAGES; ++i) {
+        if (!p->ghosts[i].active) {
+            p->ghosts[i].active = true;
+            p->ghosts[i].x = p->body.x;
+            p->ghosts[i].y = p->body.y;
+            p->ghosts[i].facing = p->facing;
+            p->ghosts[i].life = 0.16f;
+            p->ghosts[i].max_life = 0.16f;
+            return;
         }
     }
 }
 
-void projectile_pool_update(ProjectilePool *pool, const Level *lvl, float dt) {
-    const float ts = (float)lvl->tile_size;
+static void spawn_death_orbs(Player *p) {
+    float cx = p->body.x + p->body.w * 0.5f;
+    float cy = p->body.y + p->body.h * 0.5f;
 
-    for (int i = 0; i < MAX_PROJECTILES; ++i) {
-        Projectile *p = &pool->items[i];
-        if (!p->active) continue;
+    for (int i = 0; i < PLAYER_DEATH_ORBS; ++i) {
+        bool outer = (i < 8);
+        int idx = i % 8;
+        float angle = ((float)idx / 8.0f) * 6.2831853f + (outer ? 0.0f : 0.392699f);
+        float speed = outer ? 115.0f : 62.0f;
 
-        p->x += p->vx * dt;
-        p->y += p->vy * dt;
-        p->life -= dt;
-        p->anim_time += dt;
-
-        if (p->life <= 0.0f) {
-            p->active = false;
-            continue;
-        }
-
-        float cx = p->x + p->w * 0.5f;
-        float cy = p->y + p->h * 0.5f;
-        int tx = (int)floorf(cx / ts);
-        int ty = (int)floorf(cy / ts);
-        if (level_is_solid(lvl, tx, ty)) {
-            int dir = (p->vx >= 0.0f) ? 1 : -1;
-            vfx_spawn(pool, (p->kind == PROJ_PLAYER_CHARGE2) ? VFX_EXPLOSION_SMALL : VFX_IMPACT, cx, cy, dir);
-            p->active = false;
-        }
-    }
-
-    update_transient_fx(pool, dt);
-}
-
-void projectile_pool_update_fx_only(ProjectilePool *pool, float dt) {
-    if (!pool) return;
-
-    for (int i = 0; i < MAX_PROJECTILES; ++i) {
-        if (pool->items[i].active) {
-            pool->items[i].anim_time += dt;
-        }
-    }
-
-    update_transient_fx(pool, dt);
-}
-
-void projectile_pool_render(const ProjectilePool *pool, const Assets *assets, Vector2 cam_pos) {
-    /* 1. Active Projectiles */
-    for (int i = 0; i < MAX_PROJECTILES; ++i) {
-        const Projectile *p = &pool->items[i];
-        if (!p->active) continue;
-
-        float sx = p->x - cam_pos.x;
-        float sy = p->y - cam_pos.y;
-        int dir = (p->vx < 0.0f) ? -1 : 1;
-
-        if (p->kind == PROJ_PLAYER_CHARGE2) {
-            float pulse = 0.85f + 0.15f * sinf(p->anim_time * 42.0f);
-            float cx = sx + p->w * 0.5f;
-            float cy = sy + p->h * 0.5f;
-
-            DrawEllipse((int)cx, (int)cy, 14.0f * pulse, 9.0f * pulse, Fade((Color){ 56, 220, 255, 255 }, 0.45f));
-            DrawEllipse((int)(cx - (float)dir * 4.0f), (int)cy, 11.0f, 6.5f, (Color){ 90, 235, 255, 240 });
-            DrawEllipse((int)(cx + (float)dir * 2.0f), (int)cy, 8.0f, 4.5f, WHITE);
-
-            if (assets_has_texture(assets, TEX_PROJ_RPG)) {
-                Texture2D tex = assets_get_texture(assets, TEX_PROJ_RPG);
-                int f = ((int)(p->anim_time * 18.0f)) % 3;
-                Rectangle src = { (float)(f * 16), 0.0f, (dir < 0) ? -16.0f : 16.0f, 16.0f };
-                Rectangle dst = { floorf(cx - 10.0f), floorf(cy - 8.0f), 20.0f, 16.0f };
-                DrawTexturePro(tex, src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, (Color){ 160, 250, 255, 255 });
-            }
-        } else if (p->kind == PROJ_PLAYER_CHARGE1) {
-            float cx = sx + p->w * 0.5f;
-            float cy = sy + p->h * 0.5f;
-            DrawEllipse((int)cx, (int)cy, 9.0f, 5.5f, Fade((Color){ 64, 210, 255, 255 }, 0.55f));
-            DrawEllipse((int)cx, (int)cy, 6.5f, 3.5f, (Color){ 255, 240, 120, 255 });
-            DrawEllipse((int)(cx + (float)dir * 1.5f), (int)cy, 4.0f, 2.0f, WHITE);
-        } else if (p->kind == PROJ_ENEMY_SHOCKWAVE) {
-            float pulse = 0.8f + 0.2f * sinf(p->anim_time * 32.0f);
-            DrawRectangle((int)sx, (int)(sy + 2.0f), (int)p->w, (int)(p->h - 2.0f), Fade((Color){ 255, 110, 40, 255 }, 0.75f * pulse));
-            DrawTriangle(
-                (Vector2){ sx + p->w * 0.5f, sy - 2.0f },
-                (Vector2){ sx, sy + p->h },
-                (Vector2){ sx + p->w, sy + p->h },
-                (Color){ 255, 215, 70, 255 }
-            );
-            DrawRectangle((int)sx + 3, (int)sy + 6, (int)p->w - 6, 4, WHITE);
-        } else if (p->kind == PROJ_ENEMY_LASER) {
-            DrawRectangle((int)sx - 1, (int)sy - 1, (int)p->w + 2, (int)p->h + 2, Fade((Color){ 255, 50, 90, 255 }, 0.55f));
-            DrawRectangle((int)sx, (int)sy, (int)p->w, (int)p->h, (Color){ 255, 70, 105, 255 });
-            DrawRectangle((int)sx + 2, (int)sy + 2, (int)p->w - 4, 2, WHITE);
-        } else if (p->kind == PROJ_ENEMY_ORB) {
-            float cx = sx + p->w * 0.5f;
-            float cy = sy + p->h * 0.5f;
-            DrawCircle((int)cx, (int)cy, 4.5f, Fade((Color){ 255, 65, 85, 255 }, 0.50f));
-            DrawCircle((int)cx, (int)cy, 3.0f, (Color){ 255, 110, 80, 255 });
-            DrawCircle((int)cx, (int)cy, 1.5f, (Color){ 255, 245, 200, 255 });
-        } else {
-            if (assets_has_texture(assets, TEX_PROJ_BULLETS)) {
-                Texture2D tex = assets_get_texture(assets, TEX_PROJ_BULLETS);
-                int f = ((int)(p->anim_time * 18.0f)) % 3;
-                Rectangle src = { (float)(f * 8), 0.0f, (dir < 0) ? -8.0f : 8.0f, 8.0f };
-                Rectangle dst = { floorf(sx - 1.0f), floorf(sy - 1.5f), 10.0f, 8.0f };
-                DrawTexturePro(tex, src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, (Color){ 255, 240, 110, 255 });
-            } else {
-                DrawRectangle((int)sx, (int)sy, (int)p->w, (int)p->h, GOLD);
-                DrawRectangle((int)sx + 1, (int)sy + 1, (int)p->w - 2, (int)p->h - 2, WHITE);
-            }
-        }
-    }
-
-    /* 2. Transient Combat VFX Bursts */
-    for (int i = 0; i < MAX_VFX_BURSTS; ++i) {
-        const VfxBurst *v = &pool->vfx[i];
-        if (!v->active) continue;
-
-        float t = v->timer / v->duration;
-        if (t > 0.999f) t = 0.999f;
-        float sx = v->x - cam_pos.x;
-        float sy = v->y - cam_pos.y;
-
-        TextureAssetId tid = TEX_VFX_BULLET_IMPACTS;
-        int frames = 10;
-        int fw = 8;
-        int fh = 8;
-        float draw_sz = 12.0f;
-        Color tint = WHITE;
-
-        switch (v->kind) {
-            case VFX_MUZZLE:
-                tid = TEX_VFX_MUZZLE_FLASHES;
-                frames = 4; fw = 8; fh = 8; draw_sz = 12.0f;
-                tint = (Color){ 255, 245, 160, 255 };
-                break;
-            case VFX_IMPACT:
-                tid = TEX_VFX_BULLET_IMPACTS;
-                frames = 10; fw = 8; fh = 8; draw_sz = 12.0f;
-                break;
-            case VFX_SPARKS:
-                tid = TEX_VFX_HIT_SPARKS;
-                frames = 6; fw = 8; fh = 8; draw_sz = 16.0f;
-                tint = (Color){ 120, 245, 255, 255 };
-                break;
-            case VFX_EXPLOSION_SMALL:
-                tid = TEX_VFX_EXPLOSION_SMALL;
-                frames = 9; fw = 24; fh = 24; draw_sz = 26.0f;
-                break;
-            case VFX_EXPLOSION_BIG:
-                tid = TEX_VFX_EXPLOSION_BIG;
-                frames = 11; fw = 32; fh = 32; draw_sz = 40.0f;
-                break;
-            default:
-                break;
-        }
-
-        if (assets_has_texture(assets, tid)) {
-            Texture2D tex = assets_get_texture(assets, tid);
-            int f = (int)(t * (float)frames);
-            if (f >= frames) f = frames - 1;
-            Rectangle src = {
-                (float)(f * fw),
-                0.0f,
-                (v->facing < 0) ? -(float)fw : (float)fw,
-                (float)fh
-            };
-            Rectangle dst = {
-                floorf(sx - draw_sz * 0.5f),
-                floorf(sy - draw_sz * 0.5f),
-                draw_sz,
-                draw_sz
-            };
-            DrawTexturePro(tex, src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, tint);
-        } else {
-            DrawCircle((int)sx, (int)sy, (draw_sz * 0.35f) * (1.0f - t), Fade(GOLD, 1.0f - t));
-        }
-    }
-
-    /* 3. Flashing Arcade Kill Callout Texts */
-    static const Color k_heavy_flash[4] = {
-        { 255, 230,  60, 255 },
-        { 255, 255, 255, 255 },
-        {  72, 245, 255, 255 },
-        { 255,  72, 115, 255 }
-    };
-    static const Color k_light_flash[2] = {
-        { 255, 240, 110, 255 },
-        { 255, 255, 255, 255 }
-    };
-
-    for (int i = 0; i < MAX_POP_TEXTS; ++i) {
-        const PopText *pt = &pool->popups[i];
-        if (!pt->active) continue;
-
-        float t = pt->timer / pt->duration;
-        float alpha = (t < 0.72f) ? 1.0f : (1.0f - (t - 0.72f) / 0.28f);
-        if (alpha < 0.0f) alpha = 0.0f;
-
-        int font_sz = pt->heavy ? 12 : 10;
-        int tw = assets_measure_text(assets, pt->text, font_sz);
-        int jx = (pt->heavy && pt->timer < 0.12f) ? GetRandomValue(-1, 1) : 0;
-        int jy = (pt->heavy && pt->timer < 0.12f) ? GetRandomValue(-1, 1) : 0;
-        int px = (int)floorf(pt->x - cam_pos.x) - tw / 2 + jx;
-        int py = (int)floorf(pt->y - cam_pos.y) + jy;
-
-        Color fg = pt->heavy
-                       ? k_heavy_flash[((int)(pt->timer * 26.0f)) % 4]
-                       : k_light_flash[((int)(pt->timer * 20.0f)) % 2];
-        Color outline = Fade(BLACK, alpha);
-        Color main_col = Fade(fg, alpha);
-
-        assets_draw_text(assets, pt->text, px - 1, py,     font_sz, outline);
-        assets_draw_text(assets, pt->text, px + 1, py,     font_sz, outline);
-        assets_draw_text(assets, pt->text, px,     py - 1, font_sz, outline);
-        assets_draw_text(assets, pt->text, px,     py + 1, font_sz, outline);
-        assets_draw_text(assets, pt->text, px,     py,     font_sz, main_col);
+        p->death_orbs[i].active = true;
+        p->death_orbs[i].x = cx;
+        p->death_orbs[i].y = cy;
+        p->death_orbs[i].vx = cosf(angle) * speed;
+        p->death_orbs[i].vy = sinf(angle) * speed;
+        p->death_orbs[i].radius = outer ? 4.2f : 3.2f;
     }
 }
-'@
 
-# 8. src/render/shaders.h
-Write-Utf8File "src/render/shaders.h" @'
-#ifndef LUMPER_SHADERS_H
-#define LUMPER_SHADERS_H
+void player_kill(Player *p, ProjectilePool *proj, const AudioSystem *audio,
+                 Renderer *renderer, const InputState *in) {
+    if (!p || p->death_fx_started) return;
 
-#include <raylib.h>
-#include <stdbool.h>
+    p->hp = 0;
+    p->dead = true;
+    p->death_fx_started = true;
+    p->death_timer = 0.0f;
+    p->anim = PANIM_DEATH;
+    p->invuln_timer = 0.0f;
+    p->hurt_lock_timer = 0.0f;
+    p->is_dashing = false;
+    p->is_air_dashing = false;
+    p->wall_sliding = false;
+    p->charge_time = 0.0f;
+    p->charge_tier = 0;
+    p->body.vx = 0.0f;
+    p->body.vy = 0.0f;
 
-struct NetSession;
+    spawn_death_orbs(p);
 
-typedef struct ShaderSystem {
-    Shader hit_frame;
-    bool loaded;
+    if (proj) {
+        vfx_spawn(proj, VFX_EXPLOSION_BIG, p->body.x + p->body.w * 0.5f, p->body.y + p->body.h * 0.5f, p->facing);
+    }
 
-    int loc_invert;
-    int loc_chroma;
-    int loc_flash;
-    int loc_center;
-    int loc_resolution;
+    renderer_reset_shake(renderer);
+    renderer_add_shake(renderer, 2.2f, 0.16f);
+    audio_play_sfx(audio, SFX_EXPLOSION_BIG);
+    if (in) {
+        input_trigger_rumble(in, 0.65f, 0.65f, 0.18f);
+    }
+}
 
-    /* Active impact & hit-stop timers */
-    float invert_timer;
-    float chroma_timer;
-    float chroma_duration;
-    float chroma_strength;
-    float flash_timer;
-    float flash_duration;
-    float hitstop_timer;
-    Vector2 impact_uv;
+bool player_death_anim_done(const Player *p) {
+    return (p != NULL && p->dead && p->death_fx_started && p->death_timer >= PLAYER_DEATH_DURATION);
+}
 
-    /* Phase 6C-1: Host broadcast binding */
-    struct NetSession *net_broadcast;
-    const Vector2 *cam_pos_ref;
-} ShaderSystem;
+float player_revive_remaining(const Player *p) {
+    if (!p || !p->dead || !p->death_fx_started) {
+        return 0.0f;
+    }
+    if (p->death_timer < PLAYER_DEATH_DURATION) {
+        return PLAYER_COOP_REVIVE_SEC;
+    }
+    float rem = (PLAYER_DEATH_DURATION + PLAYER_COOP_REVIVE_SEC) - p->death_timer;
+    return (rem > 0.0f) ? rem : 0.0f;
+}
 
-bool shaders_init(ShaderSystem *s);
-void shaders_shutdown(ShaderSystem *s);
-void shaders_reset(ShaderSystem *s);
-void shaders_set_net_broadcast(ShaderSystem *s, struct NetSession *net, const Vector2 *cam_pos_ref);
-
-/* Trigger full-screen impact inversion, radial chromatic burst, and combat hit-stop */
-void shaders_trigger_hit_frame(ShaderSystem *s,
-                               Vector2 virtual_pos,
-                               float strength,
-                               bool include_invert,
-                               float hitstop_sec);
-
-void shaders_update(ShaderSystem *s, float dt);
-bool shaders_in_hitstop(const ShaderSystem *s);
-
-const Shader *shaders_get_post_shader(const ShaderSystem *s);
-
-#endif /* LUMPER_SHADERS_H */
-'@
-
-# 9. src/render/shaders.c
-Write-Utf8File "src/render/shaders.c" @'
-#include "render/shaders.h"
-#include "core/config.h"
-#include "net/net.h"
-
-#include <stddef.h>
-#include <string.h>
-
-bool shaders_init(ShaderSystem *s) {
-    memset(s, 0, sizeof(*s));
-    s->impact_uv = (Vector2){ 0.5f, 0.5f };
-
-    if (!FileExists("assets/shaders/hit_frame.fs")) {
+bool player_revive(Player *fallen,
+                   const Player *survivor,
+                   const Level *lvl,
+                   ProjectilePool *proj,
+                   const AudioSystem *audio) {
+    if (!fallen || !survivor || !lvl || !fallen->dead || survivor->dead) {
         return false;
     }
 
-    s->hit_frame = LoadShader(NULL, "assets/shaders/hit_frame.fs");
-    if (s->hit_frame.id == 0) {
-        return false;
+    float rx = survivor->body.x;
+    float ry = survivor->body.y - 10.0f;
+
+    /* Clamp inside locked boss arena if shutter is closed */
+    if (lvl->boss_door_locked && lvl->boss_door_x > 0) {
+        float min_x = (float)((lvl->boss_door_x + 1) * lvl->tile_size);
+        if (rx < min_x) {
+            rx = min_x;
+        }
     }
 
-    s->loaded         = true;
-    s->loc_invert     = GetShaderLocation(s->hit_frame, "u_invert");
-    s->loc_chroma     = GetShaderLocation(s->hit_frame, "u_chroma");
-    s->loc_flash      = GetShaderLocation(s->hit_frame, "u_flash");
-    s->loc_center     = GetShaderLocation(s->hit_frame, "u_center");
-    s->loc_resolution = GetShaderLocation(s->hit_frame, "u_resolution");
-
-    float res[2] = { (float)LUMPER_VIRTUAL_WIDTH, (float)LUMPER_VIRTUAL_HEIGHT };
-    if (s->loc_resolution >= 0) {
-        SetShaderValue(s->hit_frame, s->loc_resolution, res, SHADER_UNIFORM_VEC2);
+    /* Fall back to survivor's exact Y if overhead tile is solid */
+    float ts = (float)lvl->tile_size;
+    int tx0 = (int)floorf(rx / ts);
+    int tx1 = (int)floorf((rx + fallen->body.w - 1.0f) / ts);
+    int ty0 = (int)floorf(ry / ts);
+    if (level_is_solid(lvl, tx0, ty0) || level_is_solid(lvl, tx1, ty0)) {
+        ry = survivor->body.y;
     }
+
+    fallen->body.x = rx;
+    fallen->body.y = ry;
+    fallen->body.vx = 0.0f;
+    fallen->body.vy = -65.0f;
+    fallen->body.on_ground = false;
+    fallen->body.touching_hazard = false;
+    fallen->body.touching_goal = false;
+
+    fallen->hp = (fallen->max_hp + 1) / 2;
+    fallen->dead = false;
+    fallen->death_fx_started = false;
+    fallen->death_timer = 0.0f;
+    fallen->invuln_timer = PLAYER_REVIVE_INVULN;
+    fallen->hurt_lock_timer = 0.0f;
+    fallen->is_dashing = false;
+    fallen->is_air_dashing = false;
+    fallen->air_dash_available = true;
+    fallen->dash_jumping = false;
+    fallen->wall_sliding = false;
+    fallen->charge_time = 0.0f;
+    fallen->charge_tier = 0;
+    fallen->reached_goal = false;
+    fallen->facing = survivor->facing;
+    fallen->safe_pos = survivor->safe_pos;
+    fallen->anim = PANIM_JUMP;
+
+    for (int i = 0; i < PLAYER_DEATH_ORBS; ++i) {
+        fallen->death_orbs[i].active = false;
+    }
+
+    float cx = fallen->body.x + fallen->body.w * 0.5f;
+    float cy = fallen->body.y + fallen->body.h * 0.5f;
+    if (proj) {
+        vfx_spawn(proj, VFX_EXPLOSION_SMALL, cx, cy, fallen->facing);
+        vfx_spawn(proj, VFX_SPARKS, cx, cy, fallen->facing);
+        pop_text_spawn(proj, "REVIVED!", cx, fallen->body.y - 10.0f, true);
+    }
+    audio_play_sfx_pitch(audio, SFX_CHARGE_READY, 1.25f, 0.90f);
+    audio_play_sfx_pitch(audio, SFX_PICKUP, 1.12f, 0.85f);
     return true;
 }
 
-void shaders_shutdown(ShaderSystem *s) {
-    if (s->loaded && s->hit_frame.id > 0) {
-        UnloadShader(s->hit_frame);
-        s->hit_frame.id = 0;
-        s->loaded = false;
+static void fire_buster_shot(Player *p,
+                             ProjectilePool *proj,
+                             ProjectileKind kind,
+                             const AudioSystem *audio,
+                             Renderer *renderer,
+                             const InputState *in) {
+    if (!proj) return;
+
+    int aim_dir = p->wall_sliding ? (-p->wall_slide_dir) : p->facing;
+    float muzzle_x = (aim_dir > 0) ? (p->body.x + p->body.w + 4.0f) : (p->body.x - 4.0f);
+    float muzzle_y = p->body.y + 9.0f;
+
+    float speed = P_PELLET_SPEED;
+    if (kind == PROJ_PLAYER_CHARGE1) speed = P_CHARGE1_SPEED;
+    else if (kind == PROJ_PLAYER_CHARGE2) speed = P_CHARGE2_SPEED;
+
+    if (projectile_spawn(proj, kind, p->slot, muzzle_x, muzzle_y, (float)aim_dir * speed, 0.0f)) {
+        vfx_spawn(proj, VFX_MUZZLE, muzzle_x, muzzle_y, aim_dir);
+        p->fire_cooldown = P_FIRE_COOLDOWN;
+        p->shoot_flash_timer = 0.12f;
+
+        if (kind == PROJ_PLAYER_CHARGE2) {
+            audio_play_sfx_pitch(audio, SFX_CHARGE_SHOT, 0.92f, 0.92f);
+            renderer_add_shake(renderer, 2.6f, 0.11f);
+            if (in) input_trigger_rumble(in, 0.55f, 0.70f, 0.11f);
+        } else if (kind == PROJ_PLAYER_CHARGE1) {
+            audio_play_sfx_pitch(audio, SFX_CHARGE_SHOT, 1.18f, 0.78f);
+            renderer_add_shake(renderer, 1.4f, 0.07f);
+            if (in) input_trigger_rumble(in, 0.25f, 0.42f, 0.06f);
+        } else {
+            audio_play_sfx_pitch(audio, SFX_BUSTER_SHOT, 1.0f + (float)GetRandomValue(-4, 4) * 0.015f, 0.65f);
+            if (in) input_trigger_rumble(in, 0.08f, 0.18f, 0.03f);
+        }
     }
 }
 
-void shaders_reset(ShaderSystem *s) {
-    s->invert_timer = 0.0f;
-    s->chroma_timer = 0.0f;
-    s->chroma_duration = 0.0f;
-    s->chroma_strength = 0.0f;
-    s->flash_timer = 0.0f;
-    s->flash_duration = 0.0f;
-    s->hitstop_timer = 0.0f;
-}
-
-void shaders_set_net_broadcast(ShaderSystem *s, struct NetSession *net, const Vector2 *cam_pos_ref) {
-    if (!s) return;
-    s->net_broadcast = net;
-    s->cam_pos_ref = cam_pos_ref;
-}
-
-void shaders_trigger_hit_frame(ShaderSystem *s,
-                               Vector2 virtual_pos,
-                               float strength,
-                               bool include_invert,
-                               float hitstop_sec) {
-    if (!s) return;
-
-    if (s->net_broadcast) {
-        float wx = virtual_pos.x + (s->cam_pos_ref ? s->cam_pos_ref->x : 0.0f);
-        float wy = virtual_pos.y + (s->cam_pos_ref ? s->cam_pos_ref->y : 0.0f);
-        net_session_emit_hitframe(s->net_broadcast, wx, wy, strength, include_invert, hitstop_sec);
+void player_apply_damage(Player *p,
+                         int dmg,
+                         float knock_dir,
+                         const AudioSystem *audio,
+                         Renderer *renderer,
+                         const InputState *in) {
+    if (p->invuln_timer > 0.0f || p->dead) {
+        return;
     }
 
-    float ux = virtual_pos.x / (float)LUMPER_VIRTUAL_WIDTH;
-    float uy = 1.0f - (virtual_pos.y / (float)LUMPER_VIRTUAL_HEIGHT);
-    if (ux < 0.05f) ux = 0.05f;
-    if (ux > 0.95f) ux = 0.95f;
-    if (uy < 0.05f) uy = 0.05f;
-    if (uy > 0.95f) uy = 0.95f;
-    s->impact_uv = (Vector2){ ux, uy };
+    p->hp -= dmg;
+    if (p->hp <= 0) {
+        p->hp = 0;
+        p->dead = true;
+        p->body.vx = 0.0f;
+        p->body.vy = 0.0f;
+        return;
+    }
 
-    if (include_invert) {
-        /* ~3 crisp frames (48ms) of stark impact inversion inside the hit-stop window */
-        if (s->invert_timer < 0.048f) {
-            s->invert_timer = 0.048f;
+    p->invuln_timer = 1.15f;
+    p->hurt_lock_timer = 0.20f;
+    p->is_dashing = false;
+    p->is_air_dashing = false;
+    p->wall_sliding = false;
+    p->body.vx = knock_dir * 110.0f;
+    p->body.vy = -205.0f;
+
+    audio_play_sfx(audio, SFX_PLAYER_HURT);
+    renderer_add_shake(renderer, 2.0f, 0.10f);
+    if (in) {
+        input_trigger_rumble(in, 0.45f, 0.55f, 0.11f);
+    }
+}
+
+void player_init(Player *p, int slot, Vector2 spawn_pos) {
+    memset(p, 0, sizeof(*p));
+    p->slot = slot;
+    p->body.x = spawn_pos.x;
+    p->body.y = spawn_pos.y;
+    p->body.w = P_HITBOX_W;
+    p->body.h = P_HITBOX_H;
+
+    p->tint = (slot == 0) ? (Color){ 95, 225, 255, 255 } : (Color){ 255, 115, 130, 255 };
+    p->hp = 28;
+    p->max_hp = 28;
+    p->facing = 1;
+    p->air_dash_available = true;
+    p->safe_pos = spawn_pos;
+}
+
+void player_update(Player *p,
+                   const InputState *in,
+                   const Level *lvl,
+                   ProjectilePool *proj,
+                   const AudioSystem *audio,
+                   Renderer *renderer,
+                   bool accept_input,
+                   float dt) {
+    for (int i = 0; i < PLAYER_MAX_AFTERIMAGES; ++i) {
+        if (p->ghosts[i].active) {
+            p->ghosts[i].life -= dt;
+            if (p->ghosts[i].life <= 0.0f) p->ghosts[i].active = false;
+        }
+    }
+    for (int i = 0; i < PLAYER_MAX_DUST; ++i) {
+        if (p->dust[i].active) {
+            p->dust[i].x += p->dust[i].vx * dt;
+            p->dust[i].y += p->dust[i].vy * dt;
+            p->dust[i].timer += dt;
+            if (p->dust[i].timer >= p->dust[i].duration) p->dust[i].active = false;
         }
     }
 
-    float c_dur = 0.28f * strength;
-    if (c_dur > s->chroma_timer) {
-        s->chroma_timer = c_dur;
-        s->chroma_duration = c_dur;
-    }
-    if (strength > s->chroma_strength) {
-        s->chroma_strength = strength;
+    if (p->dead) {
+        if (!p->death_fx_started) {
+            player_kill(p, proj, audio, renderer, in);
+        }
+        p->death_timer += dt;
+        p->anim_timer += dt;
+        p->anim = PANIM_DEATH;
+
+        if (p->death_timer >= 0.22f && p->death_timer < PLAYER_DEATH_DURATION) {
+            for (int i = 0; i < PLAYER_DEATH_ORBS; ++i) {
+                if (p->death_orbs[i].active) {
+                    p->death_orbs[i].x += p->death_orbs[i].vx * dt;
+                    p->death_orbs[i].y += p->death_orbs[i].vy * dt;
+                }
+            }
+        }
+        return;
     }
 
-    float f_dur = 0.090f * strength;
-    if (f_dur > s->flash_timer) {
-        s->flash_timer = f_dur;
-        s->flash_duration = f_dur;
+    if (p->coyote_timer > 0.0f)         p->coyote_timer -= dt;
+    if (p->jump_buffer_timer > 0.0f)    p->jump_buffer_timer -= dt;
+    if (p->wall_coyote_timer > 0.0f)    p->wall_coyote_timer -= dt;
+    if (p->wall_jump_lock_timer > 0.0f) p->wall_jump_lock_timer -= dt;
+    if (p->dash_cooldown_timer > 0.0f)  p->dash_cooldown_timer -= dt;
+    if (p->drop_oneway_timer > 0.0f)    p->drop_oneway_timer -= dt;
+    if (p->invuln_timer > 0.0f)         p->invuln_timer -= dt;
+    if (p->hurt_lock_timer > 0.0f)      p->hurt_lock_timer -= dt;
+    if (p->fire_cooldown > 0.0f)        p->fire_cooldown -= dt;
+    if (p->shoot_flash_timer > 0.0f)    p->shoot_flash_timer -= dt;
+
+    bool prev_on_ground = p->body.on_ground;
+
+    float move_x = 0.0f;
+    bool hold_down = false;
+    bool jump_pressed = false;
+    bool jump_released = false;
+    bool dash_pressed = false;
+    bool dash_held = false;
+    bool shoot_pressed = false;
+    bool shoot_held = false;
+    bool shoot_released = false;
+
+    if (accept_input && in != NULL && p->hurt_lock_timer <= 0.0f) {
+        if (input_is_down(in, INPUT_LEFT))  move_x -= 1.0f;
+        if (input_is_down(in, INPUT_RIGHT)) move_x += 1.0f;
+        hold_down      = input_is_down(in, INPUT_DOWN);
+        jump_pressed   = input_is_pressed(in, INPUT_JUMP);
+        jump_released  = input_is_released(in, INPUT_JUMP);
+        dash_pressed   = input_is_pressed(in, INPUT_DASH);
+        dash_held      = input_is_down(in, INPUT_DASH);
+        shoot_pressed  = input_is_pressed(in, INPUT_SHOOT);
+        shoot_held     = input_is_down(in, INPUT_SHOOT);
+        shoot_released = input_is_released(in, INPUT_SHOOT);
     }
 
-    if (hitstop_sec > s->hitstop_timer) {
-        s->hitstop_timer = hitstop_sec;
+    if (jump_pressed) {
+        p->jump_buffer_timer = P_JUMP_BUFFER_SEC;
     }
-}
 
-void shaders_update(ShaderSystem *s, float dt) {
-    if (!s) return;
-
-    if (s->invert_timer > 0.0f) {
-        s->invert_timer -= dt;
-        if (s->invert_timer < 0.0f) s->invert_timer = 0.0f;
+    if (hold_down && jump_pressed && p->body.on_ground && p->body.on_oneway) {
+        p->drop_oneway_timer = 0.18f;
+        p->jump_buffer_timer = 0.0f;
+        p->body.y += 2.0f;
+        p->body.vy = 45.0f;
+        p->body.on_ground = false;
+        p->coyote_timer = 0.0f;
     }
-    if (s->chroma_timer > 0.0f) {
-        s->chroma_timer -= dt;
-        if (s->chroma_timer <= 0.0f) {
-            s->chroma_timer = 0.0f;
-            s->chroma_strength = 0.0f;
+
+    if (move_x != 0.0f && !p->is_dashing && p->wall_jump_lock_timer <= 0.0f) {
+        p->facing = (move_x > 0.0f) ? 1 : -1;
+    }
+
+    if (accept_input && in != NULL && proj != NULL && p->hurt_lock_timer <= 0.0f) {
+        if (shoot_pressed && p->fire_cooldown <= 0.0f &&
+            projectile_count_by_owner(proj, p->slot, true) < 3) {
+            fire_buster_shot(p, proj, PROJ_PLAYER_PELLET, audio, renderer, in);
+        }
+
+        if (shoot_held) {
+            int prev_tier = p->charge_tier;
+            p->charge_time += dt;
+            if (p->charge_time >= PLAYER_CHARGE_T2_SEC) {
+                p->charge_tier = 2;
+            } else if (p->charge_time >= PLAYER_CHARGE_T1_SEC) {
+                p->charge_tier = 1;
+            } else {
+                p->charge_tier = 0;
+            }
+
+            if (prev_tier < 2 && p->charge_tier == 2) {
+                audio_play_sfx_pitch(audio, SFX_CHARGE_READY, 1.05f, 0.72f);
+                input_trigger_rumble(in, 0.20f, 0.35f, 0.06f);
+            } else if (prev_tier < 1 && p->charge_tier == 1) {
+                audio_play_sfx_pitch(audio, SFX_CHARGE_READY, 0.82f, 0.40f);
+            }
+        } else if (shoot_released) {
+            if (p->charge_tier == 2) {
+                fire_buster_shot(p, proj, PROJ_PLAYER_CHARGE2, audio, renderer, in);
+            } else if (p->charge_tier == 1) {
+                fire_buster_shot(p, proj, PROJ_PLAYER_CHARGE1, audio, renderer, in);
+            }
+            p->charge_time = 0.0f;
+            p->charge_tier = 0;
+        }
+    } else if (!accept_input && p->charge_tier > 0) {
+        if (p->charge_time > PLAYER_CHARGE_T2_SEC) p->charge_time = PLAYER_CHARGE_T2_SEC;
+    }
+
+    if (dash_pressed && !p->is_dashing && p->dash_cooldown_timer <= 0.0f) {
+        bool can_ground_dash = p->body.on_ground;
+        bool can_air_dash = (!p->body.on_ground && p->air_dash_available);
+
+        if (can_ground_dash || can_air_dash) {
+            p->is_dashing = true;
+            p->is_air_dashing = !can_ground_dash;
+            if (p->is_air_dashing) {
+                p->air_dash_available = false;
+                p->dash_timer = P_AIR_DASH_DURATION;
+            } else {
+                p->dash_timer = P_DASH_DURATION;
+            }
+
+            if (p->wall_sliding) {
+                p->dash_dir = -p->wall_slide_dir;
+            } else if (move_x != 0.0f) {
+                p->dash_dir = (move_x > 0.0f) ? 1 : -1;
+            } else {
+                p->dash_dir = p->facing;
+            }
+            p->facing = p->dash_dir;
+            p->wall_sliding = false;
+            p->ghost_spawn_timer = 0.0f;
+
+            spawn_dust(p, p->body.x + (p->dash_dir > 0 ? -4.0f : 6.0f),
+                       p->body.y + p->body.h - 10.0f,
+                       (float)(-p->dash_dir) * 28.0f, -6.0f, -p->dash_dir);
+            audio_play_sfx_pitch(audio, SFX_DASH, p->is_air_dashing ? 1.18f : 1.0f, 0.72f);
+            if (in) input_trigger_rumble(in, 0.30f, 0.18f, 0.06f);
         }
     }
-    if (s->flash_timer > 0.0f) {
-        s->flash_timer -= dt;
-        if (s->flash_timer < 0.0f) s->flash_timer = 0.0f;
-    }
-    if (s->hitstop_timer > 0.0f) {
-        s->hitstop_timer -= dt;
-        if (s->hitstop_timer < 0.0f) s->hitstop_timer = 0.0f;
+
+    if (p->is_dashing) {
+        p->dash_timer -= dt;
+        p->body.vx = (float)p->dash_dir * P_DASH_SPEED;
+        if (p->is_air_dashing) {
+            p->body.vy = 0.0f;
+        }
+
+        p->ghost_spawn_timer -= dt;
+        if (p->ghost_spawn_timer <= 0.0f) {
+            spawn_ghost(p);
+            p->ghost_spawn_timer = 0.032f;
+        }
+
+        bool hit_wall = (p->dash_dir > 0 && p->body.on_wall_right) ||
+                        (p->dash_dir < 0 && p->body.on_wall_left);
+        if (p->dash_timer <= 0.0f || hit_wall ||
+            (!p->is_air_dashing && !dash_held && p->dash_timer < (P_DASH_DURATION - 0.07f))) {
+            p->is_dashing = false;
+            p->is_air_dashing = false;
+            p->dash_cooldown_timer = P_DASH_COOLDOWN;
+            p->body.vx *= 0.55f;
+        }
     }
 
-    if (!s->loaded) return;
+    if (p->jump_buffer_timer > 0.0f) {
+        if (p->coyote_timer > 0.0f) {
+            bool boosted = (p->is_dashing || dash_held);
+            p->is_dashing = false;
+            p->is_air_dashing = false;
+            p->dash_jumping = boosted;
+            p->body.vy = P_JUMP_VEL;
+            if (boosted && move_x != 0.0f) {
+                p->body.vx = (move_x > 0.0f ? 1.0f : -1.0f) * P_DASH_JUMP_SPEED;
+            }
+            p->body.on_ground = false;
+            p->coyote_timer = 0.0f;
+            p->jump_buffer_timer = 0.0f;
 
-    float inv_val = (s->invert_timer > 0.0f) ? 1.0f : 0.0f;
-    float chr_val = 0.0f;
-    if (s->chroma_timer > 0.0f && s->chroma_duration > 0.0f) {
-        float t = s->chroma_timer / s->chroma_duration;
-        chr_val = t * t * s->chroma_strength;
-    }
-    float fls_val = 0.0f;
-    if (s->flash_timer > 0.0f && s->flash_duration > 0.0f) {
-        fls_val = s->flash_timer / s->flash_duration;
+            spawn_dust(p, p->body.x - 4.0f, p->body.y + p->body.h - 10.0f, 0.0f, -8.0f, p->facing);
+            audio_play_sfx_pitch(audio, SFX_JUMP, boosted ? 1.12f : 1.0f, 0.72f);
+        } else if (p->wall_sliding || p->wall_coyote_timer > 0.0f) {
+            int wdir = p->wall_sliding ? p->wall_slide_dir : p->last_wall_dir;
+            int kick_dir = -wdir;
+            bool dash_wj = dash_held || p->is_dashing;
+
+            p->is_dashing = false;
+            p->is_air_dashing = false;
+            p->wall_sliding = false;
+            p->dash_jumping = dash_wj;
+            p->facing = kick_dir;
+            p->body.vx = (float)kick_dir * (dash_wj ? P_WALL_DASH_JUMP_VX : P_WALL_JUMP_VX);
+            p->body.vy = P_WALL_JUMP_VY;
+            p->wall_jump_lock_timer = dash_wj ? 0.11f : P_WALL_JUMP_LOCK;
+            p->wall_coyote_timer = 0.0f;
+            p->jump_buffer_timer = 0.0f;
+            p->air_dash_available = true;
+
+            spawn_dust(p, p->body.x + (wdir > 0 ? p->body.w - 6.0f : -6.0f),
+                       p->body.y + 6.0f, (float)kick_dir * 20.0f, 12.0f, kick_dir);
+            audio_play_sfx_pitch(audio, SFX_WALL_JUMP, dash_wj ? 1.14f : 1.0f, 0.75f);
+            if (in) input_trigger_rumble(in, 0.22f, 0.35f, 0.05f);
+        }
     }
 
-    float center[2] = { s->impact_uv.x, s->impact_uv.y };
-    if (s->loc_invert >= 0) SetShaderValue(s->hit_frame, s->loc_invert, &inv_val, SHADER_UNIFORM_FLOAT);
-    if (s->loc_chroma >= 0) SetShaderValue(s->hit_frame, s->loc_chroma, &chr_val, SHADER_UNIFORM_FLOAT);
-    if (s->loc_flash  >= 0) SetShaderValue(s->hit_frame, s->loc_flash,  &fls_val, SHADER_UNIFORM_FLOAT);
-    if (s->loc_center >= 0) SetShaderValue(s->hit_frame, s->loc_center, center,   SHADER_UNIFORM_VEC2);
+    if (jump_released && p->body.vy < -60.0f) {
+        p->body.vy *= P_JUMP_CUT_MULT;
+    }
+
+    if (!p->is_dashing && p->hurt_lock_timer <= 0.0f) {
+        if (p->wall_jump_lock_timer <= 0.0f) {
+            float max_spd = (p->dash_jumping && !p->body.on_ground) ? P_DASH_JUMP_SPEED : P_RUN_SPEED;
+            float target_vx = move_x * max_spd;
+            float accel = p->body.on_ground
+                              ? ((move_x != 0.0f) ? P_GROUND_ACCEL : P_GROUND_DECEL)
+                              : ((move_x != 0.0f) ? P_AIR_ACCEL    : P_AIR_DECEL);
+            p->body.vx = approach(p->body.vx, target_vx, accel * dt);
+        }
+    }
+
+    if (p->dash_jumping && !p->is_dashing && !p->body.on_ground) {
+        p->ghost_spawn_timer -= dt;
+        if (p->ghost_spawn_timer <= 0.0f) {
+            spawn_ghost(p);
+            p->ghost_spawn_timer = 0.055f;
+        }
+    }
+
+    if (!p->is_air_dashing) {
+        p->body.vy += P_GRAVITY * dt;
+        if (p->body.vy > P_MAX_FALL) {
+            p->body.vy = P_MAX_FALL;
+        }
+    }
+
+    p->body.drop_through_oneway = (p->drop_oneway_timer > 0.0f);
+    physics_move_and_collide(&p->body, lvl, dt);
+
+    if (p->body.on_ground) {
+        if (!prev_on_ground) {
+            audio_play_sfx_pitch(audio, SFX_LAND, 1.0f, 0.50f);
+            spawn_dust(p, p->body.x - 4.0f, p->body.y + p->body.h - 10.0f, 0.0f, 0.0f, p->facing);
+        }
+        p->coyote_timer = P_COYOTE_SEC;
+        p->air_dash_available = true;
+        p->dash_jumping = false;
+        p->wall_sliding = false;
+
+        if (!p->body.touching_hazard) {
+            p->safe_pos = (Vector2){ p->body.x, p->body.y - 2.0f };
+        }
+    } else {
+        bool hug_left  = p->body.on_wall_left  && (move_x < 0.0f);
+        bool hug_right = p->body.on_wall_right && (move_x > 0.0f);
+
+        if (!p->is_dashing && p->body.vy >= -15.0f && (hug_left || hug_right)) {
+            p->wall_sliding = true;
+            p->wall_slide_dir = hug_left ? -1 : 1;
+            p->last_wall_dir = p->wall_slide_dir;
+            p->wall_coyote_timer = P_WALL_COYOTE_SEC;
+            p->air_dash_available = true;
+            p->dash_jumping = false;
+
+            if (p->body.vy > P_WALL_SLIDE_SPEED) {
+                p->body.vy = P_WALL_SLIDE_SPEED;
+            }
+
+            p->wall_dust_timer -= dt;
+            if (p->wall_dust_timer <= 0.0f) {
+                spawn_dust(p, p->body.x + (p->wall_slide_dir > 0 ? p->body.w - 4.0f : -8.0f),
+                           p->body.y + 4.0f, 0.0f, -18.0f, -p->wall_slide_dir);
+                p->wall_dust_timer = 0.14f;
+            }
+        } else {
+            p->wall_sliding = false;
+            if (p->body.on_wall_left) {
+                p->last_wall_dir = -1;
+                p->wall_coyote_timer = P_WALL_COYOTE_SEC;
+            } else if (p->body.on_wall_right) {
+                p->last_wall_dir = 1;
+                p->wall_coyote_timer = P_WALL_COYOTE_SEC;
+            }
+        }
+    }
+
+    if (p->body.touching_hazard) {
+        player_apply_damage(p, 4, (float)(-p->facing), audio, renderer, in);
+        if (p->dead) {
+            player_kill(p, proj, audio, renderer, in);
+            return;
+        }
+    }
+
+    if (p->body.y > level_pixel_height(lvl) + 32.0f) {
+        player_apply_damage(p, 6, 0.0f, audio, renderer, in);
+        if (p->dead) {
+            p->body.y = level_pixel_height(lvl) - 24.0f;
+            player_kill(p, proj, audio, renderer, in);
+            return;
+        }
+        p->body.x = p->safe_pos.x;
+        p->body.y = p->safe_pos.y;
+        p->body.vx = 0.0f;
+        p->body.vy = 0.0f;
+    }
+
+    if (p->body.touching_goal) {
+        p->reached_goal = true;
+    }
+
+    p->anim_timer += dt;
+    if (p->hurt_lock_timer > 0.0f) {
+        p->anim = PANIM_HURT;
+    } else if (p->is_dashing) {
+        p->anim = PANIM_DASH;
+    } else if (p->wall_sliding) {
+        p->anim = PANIM_WALL_SLIDE;
+    } else if (!p->body.on_ground) {
+        p->anim = (p->body.vy < 0.0f) ? PANIM_JUMP : PANIM_FALL;
+    } else if (fabsf(p->body.vx) > 12.0f) {
+        p->anim = PANIM_RUN;
+    } else {
+        p->anim = PANIM_IDLE;
+    }
 }
 
-bool shaders_in_hitstop(const ShaderSystem *s) {
-    return (s != NULL && s->hitstop_timer > 0.0f);
+void player_pack_net_snap(const Player *p, NetPlayerSnap *out) {
+    memset(out, 0, sizeof(*out));
+    out->x = p->body.x;
+    out->y = p->body.y;
+    out->vx = p->body.vx;
+    out->vy = p->body.vy;
+    out->hp = (uint8_t)(p->hp < 0 ? 0 : (p->hp > 255 ? 255 : p->hp));
+    out->max_hp = (uint8_t)(p->max_hp < 1 ? 1 : (p->max_hp > 255 ? 255 : p->max_hp));
+    out->anim = (uint8_t)p->anim;
+    out->charge_tier = (uint8_t)p->charge_tier;
+
+    float cp = p->charge_time / PLAYER_CHARGE_T2_SEC;
+    if (cp < 0.0f) cp = 0.0f;
+    if (cp > 1.0f) cp = 1.0f;
+    out->charge_pct_u8 = (uint8_t)(cp * 255.0f);
+
+    uint8_t fl = 0u;
+    if (p->facing > 0)             fl |= NET_PFLAG_FACING_RIGHT;
+    if (p->dead)                   fl |= NET_PFLAG_DEAD;
+    if (p->air_dash_available)     fl |= NET_PFLAG_AIR_DASH;
+    if (p->wall_sliding)           fl |= NET_PFLAG_WALL_SLIDING;
+    if (p->wall_slide_dir > 0)     fl |= NET_PFLAG_WALL_DIR_R;
+    if (p->invuln_timer > 0.0f)    fl |= NET_PFLAG_INVULN;
+    if (p->hurt_lock_timer > 0.0f) fl |= NET_PFLAG_HURT;
+    if (p->is_dashing || p->dash_jumping) fl |= NET_PFLAG_DASHING;
+    out->flags = fl;
+    out->death_timer = p->death_timer;
 }
 
-const Shader *shaders_get_post_shader(const ShaderSystem *s) {
-    if (!s || !s->loaded) return NULL;
-    if (s->invert_timer > 0.0f || s->chroma_timer > 0.0f || s->flash_timer > 0.0f) {
-        return &s->hit_frame;
+void player_apply_net_snap(Player *p, const NetPlayerSnap *snap, const AudioSystem *audio) {
+    bool was_dead = p->dead;
+    int prev_hp = p->hp;
+    int prev_tier = p->charge_tier;
+
+    p->body.x = snap->x;
+    p->body.y = snap->y;
+    p->body.vx = snap->vx;
+    p->body.vy = snap->vy;
+    p->hp = (int)snap->hp;
+    p->max_hp = (int)snap->max_hp;
+    p->anim = (PlayerAnimState)snap->anim;
+    p->charge_tier = (int)snap->charge_tier;
+    p->charge_time = ((float)snap->charge_pct_u8 / 255.0f) * PLAYER_CHARGE_T2_SEC;
+
+    p->facing             = (snap->flags & NET_PFLAG_FACING_RIGHT) ? 1 : -1;
+    p->dead               = (snap->flags & NET_PFLAG_DEAD) != 0;
+    p->air_dash_available = (snap->flags & NET_PFLAG_AIR_DASH) != 0;
+    p->wall_sliding       = (snap->flags & NET_PFLAG_WALL_SLIDING) != 0;
+    p->wall_slide_dir     = (snap->flags & NET_PFLAG_WALL_DIR_R) ? 1 : -1;
+    p->is_dashing         = (snap->flags & NET_PFLAG_DASHING) != 0;
+    p->hurt_lock_timer    = (snap->flags & NET_PFLAG_HURT) ? 0.10f : 0.0f;
+
+    if (snap->flags & NET_PFLAG_INVULN) {
+        if (p->invuln_timer <= 0.0f) p->invuln_timer = 0.50f;
+    } else {
+        p->invuln_timer = 0.0f;
     }
-    return NULL;
+
+    if (p->dead && !was_dead) {
+        p->death_fx_started = true;
+        p->death_timer = snap->death_timer;
+        spawn_death_orbs(p);
+        audio_play_sfx(audio, SFX_EXPLOSION_BIG);
+    } else if (!p->dead && was_dead) {
+        p->death_fx_started = false;
+        p->death_timer = 0.0f;
+        for (int i = 0; i < PLAYER_DEATH_ORBS; ++i) {
+            p->death_orbs[i].active = false;
+        }
+    } else if (p->dead) {
+        p->death_timer = snap->death_timer;
+    }
+
+    if (!p->dead && p->hp < prev_hp) {
+        audio_play_sfx(audio, SFX_PLAYER_HURT);
+    }
+    if (p->slot == 1 && prev_tier < 2 && p->charge_tier == 2) {
+        audio_play_sfx_pitch(audio, SFX_CHARGE_READY, 1.05f, 0.72f);
+    }
+}
+
+void player_update_client_visuals(Player *p, float dt) {
+    p->anim_timer += dt;
+
+    if (p->invuln_timer > 0.0f) {
+        p->invuln_timer -= dt;
+    }
+
+    for (int i = 0; i < PLAYER_MAX_AFTERIMAGES; ++i) {
+        if (p->ghosts[i].active) {
+            p->ghosts[i].life -= dt;
+            if (p->ghosts[i].life <= 0.0f) p->ghosts[i].active = false;
+        }
+    }
+
+    if (!p->dead && p->is_dashing) {
+        p->ghost_spawn_timer -= dt;
+        if (p->ghost_spawn_timer <= 0.0f) {
+            spawn_ghost(p);
+            p->ghost_spawn_timer = 0.045f;
+        }
+    }
+
+    if (p->dead && p->death_timer >= 0.22f && p->death_timer < PLAYER_DEATH_DURATION) {
+        for (int i = 0; i < PLAYER_DEATH_ORBS; ++i) {
+            if (p->death_orbs[i].active) {
+                p->death_orbs[i].x += p->death_orbs[i].vx * dt;
+                p->death_orbs[i].y += p->death_orbs[i].vy * dt;
+            }
+        }
+    }
+}
+
+static void draw_hunter_sprite(const Assets *assets, float sx, float sy,
+                               int facing, PlayerAnimState anim, float anim_time,
+                               Color tint) {
+    TextureAssetId tex_id = TEX_PLAYER_IDLE;
+    int frame_count = 6;
+    int frame = 0;
+
+    switch (anim) {
+        case PANIM_RUN:
+        case PANIM_DASH:
+            tex_id = TEX_PLAYER_RUN;
+            frame_count = 6;
+            frame = (int)(anim_time * (anim == PANIM_DASH ? 18.0f : 12.0f)) % frame_count;
+            break;
+        case PANIM_JUMP:
+            tex_id = TEX_PLAYER_JUMP;
+            frame_count = 5;
+            frame = 1;
+            break;
+        case PANIM_FALL:
+            tex_id = TEX_PLAYER_JUMP;
+            frame_count = 5;
+            frame = 3;
+            break;
+        case PANIM_WALL_SLIDE:
+            tex_id = TEX_PLAYER_JUMP;
+            frame_count = 5;
+            frame = 2;
+            break;
+        case PANIM_HURT:
+            tex_id = TEX_PLAYER_JUMP;
+            frame_count = 5;
+            frame = 4;
+            break;
+        case PANIM_IDLE:
+        default:
+            tex_id = TEX_PLAYER_IDLE;
+            frame_count = 6;
+            frame = (int)(anim_time * 7.0f) % frame_count;
+            break;
+    }
+
+    if (assets_has_texture(assets, tex_id)) {
+        Texture2D tex = assets_get_texture(assets, tex_id);
+        int foot_pad = assets_get_bottom_pad(assets, TEX_PLAYER_IDLE);
+        Rectangle src = {
+            (float)(frame * 24),
+            0.0f,
+            (facing < 0) ? -24.0f : 24.0f,
+            24.0f
+        };
+        Rectangle dst = {
+            floorf(sx - 6.0f),
+            floorf(sy + P_HITBOX_H - 24.0f + (float)foot_pad),
+            24.0f,
+            24.0f
+        };
+        DrawTexturePro(tex, src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, tint);
+    } else {
+        DrawRectangle((int)sx, (int)sy, (int)P_HITBOX_W, (int)P_HITBOX_H, tint);
+        DrawRectangleLines((int)sx, (int)sy, (int)P_HITBOX_W, (int)P_HITBOX_H, WHITE);
+    }
+}
+
+static void draw_charge_aura(const Player *p, const Assets *assets, float cx, float cy) {
+    if (p->charge_tier <= 0) return;
+
+    float pulse = 0.5f + 0.5f * sinf(p->anim_timer * (p->charge_tier == 2 ? 28.0f : 16.0f));
+    Color ring_col = (p->charge_tier == 2)
+                         ? ((pulse > 0.5f) ? GOLD : (Color){ 90, 245, 255, 255 })
+                         : (Color){ 56, 200, 255, 255 };
+
+    if (assets_has_texture(assets, TEX_VFX_CHARGE_RING_1)) {
+        Texture2D r1 = assets_get_texture(assets, TEX_VFX_CHARGE_RING_1);
+        float sz = (p->charge_tier == 2) ? (28.0f + 5.0f * pulse) : (22.0f + 3.0f * pulse);
+        Rectangle src = { 0.0f, 0.0f, (float)r1.width, (float)r1.height };
+        Rectangle dst = { cx, cy, sz, sz };
+        DrawTexturePro(r1, src, dst, (Vector2){ sz * 0.5f, sz * 0.5f },
+                       p->anim_timer * 220.0f, Fade(ring_col, 0.45f + 0.30f * pulse));
+    } else {
+        DrawCircleLines((int)cx, (int)cy, 12.0f + 2.0f * pulse, ring_col);
+    }
+
+    if (p->charge_tier == 2 && assets_has_texture(assets, TEX_VFX_CHARGE_RING_2)) {
+        Texture2D r2 = assets_get_texture(assets, TEX_VFX_CHARGE_RING_2);
+        float sz2 = 34.0f - 4.0f * pulse;
+        Rectangle src2 = { 0.0f, 0.0f, (float)r2.width, (float)r2.height };
+        Rectangle dst2 = { cx, cy, sz2, sz2 };
+        DrawTexturePro(r2, src2, dst2, (Vector2){ sz2 * 0.5f, sz2 * 0.5f },
+                       -p->anim_timer * 300.0f, Fade(WHITE, 0.35f + 0.30f * pulse));
+    }
+}
+
+void player_render(const Player *p, const Assets *assets, Vector2 cam_pos) {
+    bool has_dust = assets_has_texture(assets, TEX_VFX_DUST);
+    Texture2D dust_tex = has_dust ? assets_get_texture(assets, TEX_VFX_DUST) : (Texture2D){ 0 };
+
+    for (int i = 0; i < PLAYER_MAX_DUST; ++i) {
+        const DustBurst *d = &p->dust[i];
+        if (!d->active) continue;
+        float t = d->timer / d->duration;
+        float dx = d->x - cam_pos.x;
+        float dy = d->y - cam_pos.y;
+
+        if (has_dust) {
+            int f = (int)(t * 8.0f);
+            if (f > 7) f = 7;
+            Rectangle src = { (float)(f * 32), 0.0f, (d->facing < 0) ? -32.0f : 32.0f, 32.0f };
+            Rectangle dst = { floorf(dx - 8.0f), floorf(dy - 8.0f), 20.0f, 20.0f };
+            DrawTexturePro(dust_tex, src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, Fade(WHITE, 1.0f - t));
+        } else {
+            DrawCircle((int)dx, (int)dy, 3.0f * (1.0f - t), Fade(LIGHTGRAY, 1.0f - t));
+        }
+    }
+
+    if (p->dead) {
+        float sx = p->body.x - cam_pos.x;
+        float sy = p->body.y - cam_pos.y;
+
+        if (p->death_timer < 0.48f) {
+            float dt_norm = p->death_timer / 0.48f;
+            Color dcol = (((int)(p->death_timer * 20.0f)) % 2 == 0) ? WHITE : p->tint;
+            dcol = Fade(dcol, 1.0f - dt_norm * 0.35f);
+
+            if (assets_has_texture(assets, TEX_PLAYER_DEATH)) {
+                Texture2D tex = assets_get_texture(assets, TEX_PLAYER_DEATH);
+                int f = (int)(dt_norm * 4.0f);
+                if (f > 3) f = 3;
+                int pad = assets_get_bottom_pad(assets, TEX_PLAYER_DEATH);
+                Rectangle src = {
+                    (float)(f * 32),
+                    0.0f,
+                    (p->facing < 0) ? -32.0f : 32.0f,
+                    32.0f
+                };
+                Rectangle dst = {
+                    floorf(sx - 10.0f),
+                    floorf(sy + P_HITBOX_H - 32.0f + (float)pad),
+                    32.0f,
+                    32.0f
+                };
+                DrawTexturePro(tex, src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, dcol);
+            } else {
+                DrawCircle((int)(sx + p->body.w * 0.5f), (int)(sy + p->body.h * 0.5f),
+                           10.0f * (1.0f - dt_norm), dcol);
+            }
+        }
+
+        if (p->death_timer >= 0.22f && p->death_timer < PLAYER_DEATH_DURATION) {
+            float orb_t = (p->death_timer - 0.22f) / (PLAYER_DEATH_DURATION - 0.22f);
+            if (orb_t > 1.0f) orb_t = 1.0f;
+            float alpha = 1.0f - orb_t * orb_t;
+            float pulse = 0.85f + 0.25f * sinf(p->death_timer * 32.0f);
+
+            for (int i = 0; i < PLAYER_DEATH_ORBS; ++i) {
+                const DeathOrb *o = &p->death_orbs[i];
+                if (!o->active) continue;
+                int ox = (int)floorf(o->x - cam_pos.x);
+                int oy = (int)floorf(o->y - cam_pos.y);
+                float r = o->radius * pulse * (1.0f - 0.35f * orb_t);
+                DrawCircle(ox, oy, r + 2.0f, Fade(p->tint, alpha * 0.45f));
+                DrawCircle(ox, oy, r, Fade(p->tint, alpha));
+                DrawCircle(ox, oy, r * 0.52f, Fade(WHITE, alpha));
+            }
+        }
+        return;
+    }
+
+    for (int i = 0; i < PLAYER_MAX_AFTERIMAGES; ++i) {
+        const DashGhost *g = &p->ghosts[i];
+        if (!g->active) continue;
+        float alpha = (g->life / g->max_life) * 0.45f;
+        draw_hunter_sprite(assets, g->x - cam_pos.x, g->y - cam_pos.y,
+                           g->facing, PANIM_DASH, p->anim_timer, Fade(p->tint, alpha));
+    }
+
+    if (p->invuln_timer > 0.0f && ((int)(p->invuln_timer * 20.0f) % 2 == 0)) {
+        return;
+    }
+
+    float sx = p->body.x - cam_pos.x;
+    float sy = p->body.y - cam_pos.y;
+    float cx = sx + p->body.w * 0.5f;
+    float cy = sy + p->body.h * 0.5f;
+
+    draw_charge_aura(p, assets, cx, cy);
+
+    Color draw_tint = p->tint;
+    if (p->hurt_lock_timer > 0.0f) {
+        draw_tint = RED;
+    } else if (p->charge_tier == 2 && ((int)(p->anim_timer * 24.0f) % 2 == 0)) {
+        draw_tint = (Color){ 255, 245, 165, 255 };
+    } else if (p->charge_tier == 1 && ((int)(p->anim_timer * 14.0f) % 2 == 0)) {
+        draw_tint = (Color){ 175, 245, 255, 255 };
+    }
+
+    int render_facing = p->wall_sliding ? (-p->wall_slide_dir) : p->facing;
+    draw_hunter_sprite(assets, sx, sy, render_facing, p->anim, p->anim_timer, draw_tint);
+
+    const char *tag = (p->slot == 0) ? "P1" : "P2";
+    assets_draw_text(assets, tag, (int)floorf(sx), (int)floorf(sy - 11.0f), 8, p->tint);
 }
 '@
 
-# 10. src/core/game_state.c
-$gameStateCode = @'
+# 3. src/core/game_state.h
+Write-Utf8File "src/core/game_state.h" @'
+#ifndef LUMPER_GAME_STATE_H
+#define LUMPER_GAME_STATE_H
+
+#include "audio/audio.h"
+#include "core/assets.h"
+#include "core/config.h"
+#include "entities/enemy.h"
+#include "entities/player.h"
+#include "entities/projectile.h"
+#include "input/input.h"
+#include "levels/level.h"
+#include "net/net.h"
+#include "render/renderer.h"
+#include "render/shaders.h"
+#include "ui/hud.h"
+#include "ui/menu_pause.h"
+#include "ui/menu_start.h"
+#include "ui/scene_credits.h"
+
+#include <raylib.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+typedef enum GameScreen {
+    SCREEN_START_MENU = 0,
+    SCREEN_LOBBY,
+    SCREEN_PLAYING,
+    SCREEN_LEVEL_CLEAR,
+    SCREEN_GAME_OVER,
+    SCREEN_CREDITS
+} GameScreen;
+
+typedef enum GameSessionMode {
+    SESSION_OFFLINE_SOLO = 0,
+    SESSION_ONLINE_HOST,
+    SESSION_ONLINE_CLIENT
+} GameSessionMode;
+
+typedef struct GameState {
+    GameScreen screen;
+    GameSessionMode session_mode;
+
+    bool pause_menu_open;
+    bool sim_paused;
+    bool quit_requested;
+
+    int current_level;
+    uint64_t world_tick;
+    float stage_time_sec;
+    float screen_timer;
+    int gameover_selected;
+
+    /* Tracks previous P2 remote input mask on Host for crisp edge detection */
+    uint16_t prev_remote_mask;
+
+    /* Phase 6C-2: Mid-Game Disconnect Recovery UI */
+    bool client_disconnected;
+    int disconnect_selected;
+    float disconnect_timer;
+    float net_banner_timer;
+    char net_banner_text[96];
+
+    /* Non-owning handles to engine subsystems */
+    const Assets *assets;
+    const AudioSystem *audio;
+    ShaderSystem *shaders;
+    NetSession *net;
+
+    /* Active Stage & Combat Entities */
+    Level level;
+    Player players[LUMPER_MAX_PLAYERS];
+    ProjectilePool projectiles;
+    EnemyPool enemies;
+    Vector2 cam_pos;
+
+    /* UI Substates */
+    StartMenuState start_menu;
+    LobbyState lobby;
+    PauseMenuState pause_menu;
+    CreditsState credits;
+} GameState;
+
+void game_state_init(GameState *gs,
+                     const Assets *assets,
+                     const AudioSystem *audio,
+                     ShaderSystem *shaders,
+                     NetSession *net);
+bool game_state_is_online(const GameState *gs);
+int game_state_local_slot(const GameState *gs);
+const char *game_state_level_name(const GameState *gs);
+
+void game_state_enter_screen(GameState *gs, GameScreen next_screen);
+void game_state_start_campaign(GameState *gs, GameSessionMode mode, int level_id);
+void game_state_restart_level(GameState *gs);
+
+void game_state_update(GameState *gs, const InputState *in, Renderer *renderer, float dt);
+void game_state_render(const GameState *gs, const InputState *in, const Renderer *renderer);
+
+#endif /* LUMPER_GAME_STATE_H */
+'@
+
+# 4. src/core/game_state.c
+Write-Utf8File "src/core/game_state.c" @'
 #include "core/game_state.h"
 #include "net/net_protocol.h"
 
@@ -2098,6 +1327,9 @@ static void setup_current_level(GameState *gs) {
     gs->screen_timer = 0.0f;
     gs->gameover_selected = 0;
     gs->prev_remote_mask = 0;
+    gs->client_disconnected = false;
+    gs->disconnect_selected = 0;
+    gs->disconnect_timer = 0.0f;
 
     if (gs->shaders) {
         shaders_reset(gs->shaders);
@@ -2147,12 +1379,20 @@ const char *game_state_level_name(const GameState *gs) {
 void game_state_enter_screen(GameState *gs, GameScreen next_screen) {
     if (next_screen == SCREEN_START_MENU && gs->net) {
         net_session_disconnect(gs->net);
+        gs->session_mode = SESSION_OFFLINE_SOLO;
     }
     gs->screen = next_screen;
     gs->pause_menu_open = false;
     gs->sim_paused = false;
+    gs->client_disconnected = false;
+    gs->disconnect_selected = 0;
+    gs->disconnect_timer = 0.0f;
     gs->screen_timer = 0.0f;
     gs->gameover_selected = 0;
+    if (next_screen == SCREEN_START_MENU || next_screen == SCREEN_LOBBY) {
+        gs->net_banner_timer = 0.0f;
+        gs->net_banner_text[0] = '\0';
+    }
     if (gs->shaders) {
         shaders_reset(gs->shaders);
     }
@@ -2166,6 +1406,8 @@ void game_state_start_campaign(GameState *gs, GameSessionMode mode, int level_id
     gs->current_level = level_id;
     gs->pause_menu_open = false;
     gs->sim_paused = false;
+    gs->net_banner_timer = 0.0f;
+    gs->net_banner_text[0] = '\0';
     setup_current_level(gs);
     gs->screen = SCREEN_PLAYING;
 }
@@ -2175,6 +1417,116 @@ void game_state_restart_level(GameState *gs) {
     if (gs->session_mode == SESSION_ONLINE_HOST && gs->net) {
         net_session_host_launch_game(gs->net, gs->current_level);
     }
+}
+
+/* Phase 6C-2: Detect mid-game disconnects cleanly for both Host and Client */
+static bool handle_midgame_disconnect(GameState *gs, const InputState *in, Renderer *renderer) {
+    if (gs->session_mode == SESSION_ONLINE_HOST) {
+        if (!gs->net || !gs->net->peer_connected) {
+            gs->session_mode = SESSION_OFFLINE_SOLO;
+            projectile_pool_set_net_broadcast(&gs->projectiles, NULL);
+            if (gs->net) {
+                net_session_disconnect(gs->net);
+            }
+            snprintf(gs->net_banner_text, sizeof(gs->net_banner_text),
+                     "P2 DISCONNECTED - CONTINUING SOLO");
+            gs->net_banner_timer = 5.5f;
+            audio_play_sfx(gs->audio, SFX_UI_ERROR);
+        }
+        return false;
+    }
+
+    if (gs->session_mode == SESSION_ONLINE_CLIENT) {
+        if (!gs->net || !gs->net->peer_connected) {
+            if (!gs->client_disconnected) {
+                gs->client_disconnected = true;
+                gs->disconnect_selected = 0;
+                gs->disconnect_timer = 0.0f;
+                gs->pause_menu_open = false;
+                gs->sim_paused = false;
+                renderer_reset_shake(renderer);
+                if (in) {
+                    input_trigger_rumble(in, 0.0f, 0.0f, 0.0f);
+                }
+                audio_play_sfx(gs->audio, SFX_UI_ERROR);
+            }
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static void update_client_disconnect_modal(GameState *gs, const InputState *in, float dt) {
+    gs->disconnect_timer += dt;
+
+    if (input_is_pressed(in, INPUT_UP) || input_is_pressed(in, INPUT_DOWN)) {
+        gs->disconnect_selected = 1 - gs->disconnect_selected;
+        audio_play_sfx(gs->audio, SFX_UI_MOVE);
+    }
+
+    if (gs->disconnect_timer < 0.25f) {
+        return;
+    }
+
+    if (input_is_pressed(in, INPUT_CANCEL)) {
+        audio_play_sfx(gs->audio, SFX_UI_CANCEL);
+        game_state_enter_screen(gs, SCREEN_START_MENU);
+        return;
+    }
+
+    if (input_is_pressed(in, INPUT_CONFIRM) || input_is_pressed(in, INPUT_JUMP)) {
+        audio_play_sfx(gs->audio, SFX_UI_CONFIRM);
+        if (gs->disconnect_selected == 0) {
+            /* Keep net->status_text intact in Lobby so user sees disconnect reason */
+            gs->session_mode = SESSION_OFFLINE_SOLO;
+            game_state_enter_screen(gs, SCREEN_LOBBY);
+        } else {
+            game_state_enter_screen(gs, SCREEN_START_MENU);
+        }
+    }
+}
+
+static void render_client_disconnect_modal(const GameState *gs, const InputState *in) {
+    DrawRectangle(0, 0, LUMPER_VIRTUAL_WIDTH, LUMPER_VIRTUAL_HEIGHT, (Color){ 6, 8, 16, 205 });
+
+    int bw = 308, bh = 132;
+    int bx = (LUMPER_VIRTUAL_WIDTH - bw) / 2;
+    int by = (LUMPER_VIRTUAL_HEIGHT - bh) / 2;
+
+    DrawRectangle(bx, by, bw, bh, (Color){ 18, 12, 20, 246 });
+    DrawRectangleLines(bx, by, bw, bh, (Color){ 255, 76, 96, 255 });
+
+    const char *hdr = "CONNECTION TO HOST LOST";
+    int hw = assets_measure_text(gs->assets, hdr, 14);
+    assets_draw_text(gs->assets, hdr, (LUMPER_VIRTUAL_WIDTH - hw) / 2, by + 14, 14,
+                     (Color){ 255, 86, 102, 255 });
+
+    const char *sub = (gs->net && gs->net->status_text[0] != '\0')
+                          ? gs->net->status_text
+                          : "Host closed the session or timed out.";
+    int sw = assets_measure_text(gs->assets, sub, 8);
+    assets_draw_text(gs->assets, sub, (LUMPER_VIRTUAL_WIDTH - sw) / 2, by + 38, 8, LIGHTGRAY);
+
+    const char *opts[2] = { "RETURN TO LOBBY", "RETURN TO TITLE" };
+    for (int i = 0; i < 2; ++i) {
+        bool sel = (i == gs->disconnect_selected);
+        int ow = 166;
+        int ox = (LUMPER_VIRTUAL_WIDTH - ow) / 2;
+        int oy = by + 58 + i * 23;
+        if (sel) {
+            DrawRectangle(ox, oy - 3, ow, 19, (Color){ 76, 22, 34, 255 });
+            DrawRectangleLines(ox, oy - 3, ow, 19, (Color){ 255, 118, 128, 255 });
+            assets_draw_text(gs->assets, ">", ox + 8, oy + 1, 10, GOLD);
+        }
+        assets_draw_text(gs->assets, opts[i], ox + 22, oy + 1, 10, sel ? WHITE : GRAY);
+    }
+
+    const char *hint = (in->active_device == INPUT_DEVICE_KEYBOARD)
+                           ? "[Enter/Z] Confirm   [Esc] Title"
+                           : "[A] Confirm   [B] Title";
+    int htw = assets_measure_text(gs->assets, hint, 8);
+    assets_draw_text(gs->assets, hint, (LUMPER_VIRTUAL_WIDTH - htw) / 2, by + bh - 17, 8, SKYBLUE);
 }
 
 /* Pack Host's authoritative world into a single MTU-safe snapshot packet and flush */
@@ -2219,7 +1571,6 @@ static void host_broadcast_world_snap(GameState *gs, uint8_t screen_state) {
 /* Drain synchronized Host VFX, Callouts, SFX & Hit-Frame Shader events on Client */
 static void client_drain_fx_events(GameState *gs, const InputState *in, Renderer *renderer) {
     if (!gs->net) return;
-    (void)renderer;
 
     NetFxEvent ev;
     while (net_session_pop_fx_event(gs->net, &ev)) {
@@ -2251,11 +1602,12 @@ static void client_drain_fx_events(GameState *gs, const InputState *in, Renderer
                 if (hitstop > 0.25f) hitstop = 0.25f;
                 bool inv = (ev.flags & 1u) != 0;
 
-                /* Project Host world impact into Client's local camera viewport */
                 Vector2 vpos = { ev.x - gs->cam_pos.x, ev.y - gs->cam_pos.y };
                 shaders_trigger_hit_frame(gs->shaders, vpos, strength, inv, hitstop);
 
-                /*__CLIENT_SHAKE_HOOK__*/
+                renderer_add_shake(renderer,
+                                   inv ? (5.0f * strength) : (2.6f * strength),
+                                   inv ? 0.22f : 0.14f);
                 input_trigger_rumble(in,
                                      inv ? 0.78f : 0.38f,
                                      inv ? 0.60f : 0.28f,
@@ -2295,12 +1647,10 @@ static void client_apply_world_snap(GameState *gs, const NetWorldSnap *snap, Ren
     gs->level.boss_door_locked = (snap->world_flags & NET_WFLAG_BOSS_LOCKED) != 0;
     gs->level.boss_defeated    = (snap->world_flags & NET_WFLAG_BOSS_DEFEATED) != 0;
 
-    /* Pass NULL audio here: Phase 6C-1 streams authoritative SFX via NET_PKT_FX_EVENT */
     player_apply_net_snap(&gs->players[0], &snap->players[0], NULL);
     player_apply_net_snap(&gs->players[1], &snap->players[1], NULL);
     enemy_pool_apply_net_snap(&gs->enemies, snap, NULL);
 
-    /* Apply active projectiles */
     for (int i = 0; i < MAX_PROJECTILES; ++i) {
         if (i < (int)snap->proj_count) {
             Projectile *pr = &gs->projectiles.items[i];
@@ -2395,6 +1745,11 @@ static void update_playing_client(GameState *gs, const InputState *in, Renderer 
 }
 
 static void update_playing(GameState *gs, const InputState *in, Renderer *renderer, float dt) {
+    if (handle_midgame_disconnect(gs, in, renderer)) {
+        update_client_disconnect_modal(gs, in, dt);
+        return;
+    }
+
     int local_slot = game_state_local_slot(gs);
 
     if (!gs->pause_menu_open) {
@@ -2454,14 +1809,17 @@ static void update_playing(GameState *gs, const InputState *in, Renderer *render
         snap_camera_to_local_player(gs);
     }
 
-    if (accept_p1 && IsKeyPressed(KEY_F6)) {
-        player_kill(&gs->players[0], &gs->projectiles, gs->audio, renderer, in);
+    if (!gs->pause_menu_open && IsKeyPressed(KEY_F6)) {
+        if (online && IsKeyDown(KEY_LEFT_SHIFT) && !gs->players[1].dead) {
+            player_kill(&gs->players[1], &gs->projectiles, gs->audio, NULL, NULL);
+        } else if (!gs->players[0].dead) {
+            player_kill(&gs->players[0], &gs->projectiles, gs->audio, renderer, in);
+        }
     }
 
     player_update(&gs->players[0], in, &gs->level, &gs->projectiles, gs->audio, renderer, accept_p1, dt);
 
     if (gs->session_mode == SESSION_ONLINE_HOST) {
-        /* Reconstruct real Client P2 InputState from streamed ENet mask */
         uint16_t cur_mask = net_session_get_remote_input_mask(gs->net);
         InputState p2_in;
         memset(&p2_in, 0, sizeof(p2_in));
@@ -2479,6 +1837,20 @@ static void update_playing(GameState *gs, const InputState *in, Renderer *render
     enemy_pool_update(&gs->enemies, &gs->level, gs->players, active_players,
                       &gs->projectiles, gs->audio, renderer, gs->shaders,
                       in, gs->cam_pos, online, dt);
+
+    /* Phase 6C-2: Co-op Teammate Auto-Revive when one hunter falls & teammate survives */
+    if (gs->session_mode == SESSION_ONLINE_HOST) {
+        for (int i = 0; i < LUMPER_MAX_PLAYERS; ++i) {
+            Player *fallen = &gs->players[i];
+            const Player *mate = &gs->players[1 - i];
+            if (player_death_anim_done(fallen) && !mate->dead &&
+                player_revive_remaining(fallen) <= 0.0f) {
+                if (player_revive(fallen, mate, &gs->level, &gs->projectiles, gs->audio) && i == 0) {
+                    input_trigger_rumble(in, 0.35f, 0.50f, 0.10f);
+                }
+            }
+        }
+    }
 
     update_camera(gs, dt);
 
@@ -2528,6 +1900,11 @@ static void render_playing_world(const GameState *gs) {
 
 static void update_level_clear(GameState *gs, const InputState *in, Renderer *renderer, float dt) {
     gs->screen_timer += dt;
+
+    if (handle_midgame_disconnect(gs, in, renderer)) {
+        update_client_disconnect_modal(gs, in, dt);
+        return;
+    }
 
     if (gs->session_mode == SESSION_ONLINE_CLIENT) {
         check_client_host_launch(gs, renderer);
@@ -2597,10 +1974,19 @@ static void render_level_clear(const GameState *gs, const InputState *in) {
 
     int mw = assets_measure_text(gs->assets, next_msg, 10);
     assets_draw_text(gs->assets, next_msg, (LUMPER_VIRTUAL_WIDTH - mw) / 2, by + 90, 10, SKYBLUE);
+
+    if (gs->client_disconnected) {
+        render_client_disconnect_modal(gs, in);
+    }
 }
 
 static void update_game_over(GameState *gs, const InputState *in, Renderer *renderer, float dt) {
     gs->screen_timer += dt;
+
+    if (handle_midgame_disconnect(gs, in, renderer)) {
+        update_client_disconnect_modal(gs, in, dt);
+        return;
+    }
 
     if (gs->session_mode == SESSION_ONLINE_CLIENT) {
         if (check_client_host_launch(gs, renderer)) {
@@ -2655,6 +2041,10 @@ static void render_game_over(const GameState *gs, const InputState *in) {
                                : "[B] Disconnect & Return to Title";
         int htw = assets_measure_text(gs->assets, hint, 9);
         assets_draw_text(gs->assets, hint, (LUMPER_VIRTUAL_WIDTH - htw) / 2, 212, 9, LIGHTGRAY);
+
+        if (gs->client_disconnected) {
+            render_client_disconnect_modal(gs, in);
+        }
         return;
     }
 
@@ -2680,6 +2070,13 @@ static void render_game_over(const GameState *gs, const InputState *in) {
 }
 
 void game_state_update(GameState *gs, const InputState *in, Renderer *renderer, float dt) {
+    if (gs->net_banner_timer > 0.0f) {
+        gs->net_banner_timer -= dt;
+        if (gs->net_banner_timer < 0.0f) {
+            gs->net_banner_timer = 0.0f;
+        }
+    }
+
     switch (gs->screen) {
         case SCREEN_START_MENU:
             menu_start_update(gs, in, dt);
@@ -2715,7 +2112,9 @@ void game_state_render(const GameState *gs, const InputState *in, const Renderer
         case SCREEN_PLAYING:
             render_playing_world(gs);
             hud_render(gs, in);
-            if (gs->pause_menu_open) {
+            if (gs->client_disconnected) {
+                render_client_disconnect_modal(gs, in);
+            } else if (gs->pause_menu_open) {
                 menu_pause_render(gs, in, renderer);
             }
             break;
@@ -2733,108 +2132,229 @@ void game_state_render(const GameState *gs, const InputState *in, const Renderer
     }
 }
 '@
-$gameStateCode = $gameStateCode.Replace('/*__CLIENT_SHAKE_HOOK__*/', $clientShakeHook)
-Write-Utf8File "src/core/game_state.c" $gameStateCode
 
-# 11. src/core/app.c
-Write-Utf8File "src/core/app.c" @'
-#include "core/app.h"
+# 5. src/ui/hud.c
+Write-Utf8File "src/ui/hud.c" @'
+#include "ui/hud.h"
+#include "core/assets.h"
 #include "core/config.h"
+#include "core/game_state.h"
 
+#include <math.h>
 #include <raylib.h>
-#include <string.h>
+#include <stdio.h>
 
-bool app_init(App *app) {
-    memset(app, 0, sizeof(*app));
+static void draw_vertical_hp_bar(const Assets *assets, int x, int y,
+                                 int hp, int max_hp, Color fill_col, const char *tag) {
+    const int segments = 14;
+    const int seg_w = 8;
+    const int seg_h = 3;
+    const int gap = 1;
+    const int bar_h = segments * (seg_h + gap) + 3;
 
-    SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
-    InitWindow(LUMPER_WINDOW_WIDTH, LUMPER_WINDOW_HEIGHT, LUMPER_GAME_TITLE);
-    if (!IsWindowReady()) {
-        return false;
+    DrawRectangle(x - 2, y - 2, seg_w + 4, bar_h + 14, (Color){ 8, 14, 24, 210 });
+    DrawRectangleLines(x - 2, y - 2, seg_w + 4, bar_h + 14, (Color){ 64, 105, 145, 255 });
+
+    int filled = 0;
+    if (max_hp > 0 && hp > 0) {
+        filled = (hp * segments + max_hp - 1) / max_hp;
+        if (filled > segments) filled = segments;
     }
 
-    SetExitKey(KEY_NULL);
-    SetTargetFPS(0);
-
-    if (!renderer_init(&app->renderer, LUMPER_VIRTUAL_WIDTH, LUMPER_VIRTUAL_HEIGHT)) {
-        CloseWindow();
-        return false;
+    for (int i = 0; i < segments; ++i) {
+        int sy = y + (segments - 1 - i) * (seg_h + gap);
+        Color c = (i < filled) ? fill_col : (Color){ 28, 36, 52, 255 };
+        DrawRectangle(x, sy, seg_w, seg_h, c);
     }
 
-    net_session_global_init();
-    net_session_init(&app->net);
-
-    assets_init(&app->assets);
-    audio_init(&app->audio);
-    shaders_init(&app->shaders);
-    input_init(&app->input);
-    game_state_init(&app->game, &app->assets, &app->audio, &app->shaders, &app->net);
-
-    /* Phase 6C-1: Bind central Host broadcast hooks (no-ops unless Host + connected) */
-    audio_set_net_broadcast(&app->audio, &app->net);
-    shaders_set_net_broadcast(&app->shaders, &app->net, &app->game.cam_pos);
-
-    app->running = true;
-    return true;
+    assets_draw_text(assets, tag, x - 1, y + bar_h + 2, 8, WHITE);
 }
 
-void app_run(App *app) {
-    while (app->running && !WindowShouldClose()) {
-        float frame_dt = GetFrameTime();
-        if (frame_dt > LUMPER_MAX_FRAME_DT) {
-            frame_dt = LUMPER_MAX_FRAME_DT;
+void hud_render(const GameState *gs, const InputState *in) {
+    bool online = game_state_is_online(gs);
+    int local_slot = game_state_local_slot(gs);
+    const Player *p1 = &gs->players[0];
+    const Player *p2 = &gs->players[1];
+    const Player *local_p = &gs->players[local_slot];
+    const Player *mate_p  = &gs->players[1 - local_slot];
+    const Boss *boss = &gs->enemies.boss;
+
+    DrawRectangle(0, 0, LUMPER_VIRTUAL_WIDTH, 22, (Color){ 8, 14, 24, 215 });
+    DrawLine(0, 22, LUMPER_VIRTUAL_WIDTH, 22, (Color){ 46, 98, 142, 255 });
+
+    char stage_hdr[96];
+    snprintf(stage_hdr, sizeof(stage_hdr), "0%d // %s",
+             gs->current_level, game_state_level_name(gs));
+    assets_draw_text(gs->assets, stage_hdr, 8, 6, 10, WHITE);
+
+    int total_tenths = (int)(gs->stage_time_sec * 10.0f);
+    int mins = total_tenths / 600;
+    int secs = (total_tenths / 10) % 60;
+    int tenths = total_tenths % 10;
+    char clock_buf[32];
+    snprintf(clock_buf, sizeof(clock_buf), "%02d:%02d.%d", mins, secs, tenths);
+    int cw = assets_measure_text(gs->assets, clock_buf, 10);
+    assets_draw_text(gs->assets, clock_buf, (LUMPER_VIRTUAL_WIDTH - cw) / 2, 6, 10, GOLD);
+
+    if (online) {
+        bool linked = (gs->net && gs->net->peer_connected);
+        char badge[48];
+        if (linked) {
+            snprintf(badge, sizeof(badge), "%s %ums",
+                     (gs->session_mode == SESSION_ONLINE_HOST) ? "HOST" : "CLIENT",
+                     (unsigned int)gs->net->rtt_ms);
+        } else {
+            snprintf(badge, sizeof(badge), "LINK LOST");
         }
-
-        if (IsKeyPressed(KEY_F2)) {
-            renderer_toggle_integer_scaling(&app->renderer);
-        }
-        if (IsKeyPressed(KEY_F11) || (IsKeyDown(KEY_LEFT_ALT) && IsKeyPressed(KEY_ENTER))) {
-            ToggleBorderlessWindowed();
-        }
-
-        input_poll_hardware(&app->input);
-
-        app->accumulator += (double)frame_dt;
-        while (app->accumulator >= (double)LUMPER_FIXED_DT) {
-            /* Poll ENet every tick regardless of Pause Menu or hit-stop */
-            net_session_update(&app->net);
-
-            input_step_tick(&app->input);
-            game_state_update(&app->game, &app->input, &app->renderer, LUMPER_FIXED_DT);
-            if (app->game.quit_requested) {
-                app->running = false;
-                break;
-            }
-            app->accumulator -= (double)LUMPER_FIXED_DT;
-        }
-
-        if (!app->running) {
-            break;
-        }
-
-        if (app->game.screen != SCREEN_PLAYING) {
-            renderer_reset_shake(&app->renderer);
-        }
-
-        shaders_update(&app->shaders, frame_dt);
-        renderer_update(&app->renderer, frame_dt);
-        renderer_begin_canvas(&app->renderer, (Color){ 10, 14, 24, 255 });
-        game_state_render(&app->game, &app->input, &app->renderer);
-        renderer_end_canvas(&app->renderer);
-        renderer_present(&app->renderer, shaders_get_post_shader(&app->shaders));
+        int bw = assets_measure_text(gs->assets, badge, 10);
+        int bx = LUMPER_VIRTUAL_WIDTH - bw - 18;
+        float pulse = 0.5f + 0.5f * sinf(gs->stage_time_sec * 6.0f);
+        Color dot = linked ? (Color){ 60, 255, 160, 255 } : (Color){ 255, 70, 90, 255 };
+        DrawCircle(bx - 6, 11, 3.0f, Fade(dot, 0.45f + 0.55f * pulse));
+        assets_draw_text(gs->assets, badge, bx, 6, 10, dot);
+    } else {
+        const char *badge = "OFFLINE SOLO";
+        int bw = assets_measure_text(gs->assets, badge, 10);
+        assets_draw_text(gs->assets, badge, LUMPER_VIRTUAL_WIDTH - bw - 8, 6, 10, SKYBLUE);
     }
-}
 
-void app_shutdown(App *app) {
-    net_session_disconnect(&app->net);
-    net_session_global_shutdown();
-    shaders_shutdown(&app->shaders);
-    audio_shutdown(&app->audio);
-    assets_shutdown(&app->assets);
-    renderer_shutdown(&app->renderer);
-    CloseWindow();
+    /* HP Bars: P1 on left, P2 on right in Co-op */
+    draw_vertical_hp_bar(gs->assets, 10, 30, p1->hp, p1->max_hp, (Color){ 48, 200, 255, 255 }, "P1");
+    if (online) {
+        draw_vertical_hp_bar(gs->assets, LUMPER_VIRTUAL_WIDTH - 20, 30,
+                             p2->hp, p2->max_hp, (Color){ 255, 92, 110, 255 }, "P2");
+    }
+
+    /* Local player's Buster Charge Gauge & Air-Dash Pip (left for Host/Solo, right for Client) */
+    float charge_pct = local_p->charge_time / PLAYER_CHARGE_T2_SEC;
+    if (charge_pct > 1.0f) charge_pct = 1.0f;
+    int cx = (local_slot == 0) ? 24 : (LUMPER_VIRTUAL_WIDTH - 30);
+    int cy = 30, ch = 56;
+    DrawRectangle(cx - 1, cy - 1, 6, ch + 2, (Color){ 8, 14, 24, 200 });
+    DrawRectangleLines(cx - 1, cy - 1, 6, ch + 2, (Color){ 64, 105, 145, 255 });
+    if (charge_pct > 0.02f) {
+        int fill_h = (int)(charge_pct * (float)ch);
+        Color c_col = (local_p->charge_tier == 2)
+                          ? (((int)(gs->stage_time_sec * 20.0f) % 2 == 0) ? GOLD : WHITE)
+                          : ((local_p->charge_tier == 1) ? (Color){ 72, 230, 255, 255 } : (Color){ 60, 130, 180, 255 });
+        DrawRectangle(cx, cy + (ch - fill_h), 4, fill_h, c_col);
+    }
+
+    int pip_x = (local_slot == 0) ? 8 : (LUMPER_VIRTUAL_WIDTH - 22);
+    DrawRectangle(pip_x, 106, 14, 6, (Color){ 10, 16, 28, 210 });
+    DrawRectangle(pip_x + 1, 107, 12, 4, local_p->air_dash_available ? (Color){ 80, 255, 180, 255 } : DARKGRAY);
+
+    bool boss_banner_visible = (boss->state == BOSS_STATE_INTRO ||
+                                boss->state == BOSS_STATE_ACTIVE ||
+                                boss->state == BOSS_STATE_DYING);
+
+    /* Boss HP Bar */
+    if (boss_banner_visible) {
+        int boss_bar_x = online ? (LUMPER_VIRTUAL_WIDTH - 46) : (LUMPER_VIRTUAL_WIDTH - 20);
+        int shown_hp = boss->hp;
+        if (boss->state == BOSS_STATE_INTRO) {
+            float fill_t = 1.0f - (boss->state_timer / 1.45f);
+            if (fill_t < 0.0f) fill_t = 0.0f;
+            if (fill_t > 1.0f) fill_t = 1.0f;
+            shown_hp = (int)((float)boss->max_hp * fill_t);
+        }
+        Color bcol = (boss->hp * 2 <= boss->max_hp && boss->state == BOSS_STATE_ACTIVE)
+                         ? (Color){ 255, 70, 90, 255 }
+                         : (Color){ 255, 175, 45, 255 };
+        draw_vertical_hp_bar(gs->assets, boss_bar_x, 30, shown_hp, boss->max_hp, bcol, "BS");
+
+        int nw = assets_measure_text(gs->assets, boss->name, 9);
+        int nx = (LUMPER_VIRTUAL_WIDTH - nw) / 2;
+        DrawRectangle(nx - 6, 25, nw + 12, 13, (Color){ 24, 10, 16, 210 });
+        DrawRectangleLines(nx - 6, 25, nw + 12, 13, bcol);
+        assets_draw_text(gs->assets, boss->name, nx, 27, 9, WHITE);
+    }
+
+    /* Phase 6C-2: Host Solo-Continuation Banner after P2 Disconnect */
+    if (gs->net_banner_timer > 0.0f && gs->net_banner_text[0] != '\0') {
+        float alpha = (gs->net_banner_timer < 0.8f) ? (gs->net_banner_timer / 0.8f) : 1.0f;
+        int tw = assets_measure_text(gs->assets, gs->net_banner_text, 9);
+        int bx = (LUMPER_VIRTUAL_WIDTH - tw - 18) / 2;
+        int by = boss_banner_visible ? 42 : 26;
+        DrawRectangle(bx, by, tw + 18, 16, Fade((Color){ 36, 22, 8, 235 }, alpha));
+        DrawRectangleLines(bx, by, tw + 18, 16, Fade(GOLD, alpha));
+        assets_draw_text(gs->assets, gs->net_banner_text, bx + 9, by + 4, 9, Fade(GOLD, alpha));
+    }
+
+    /* Phase 6C-2: Co-op Auto-Revive HUD (Fallen Banner + Survivor Pill) */
+    if (online && !gs->client_disconnected) {
+        if (player_death_anim_done(local_p) && !mate_p->dead) {
+            float rem = player_revive_remaining(local_p);
+            float pct = 1.0f - (rem / PLAYER_COOP_REVIVE_SEC);
+            if (pct < 0.0f) pct = 0.0f;
+            if (pct > 1.0f) pct = 1.0f;
+
+            int bw = 248, bh = 36;
+            int bx = (LUMPER_VIRTUAL_WIDTH - bw) / 2;
+            int by = LUMPER_VIRTUAL_HEIGHT - 56;
+            DrawRectangle(bx, by, bw, bh, (Color){ 10, 16, 28, 232 });
+            DrawRectangleLines(bx, by, bw, bh, local_p->tint);
+
+            char msg[64];
+            snprintf(msg, sizeof(msg), "HUNTER DOWN // REVIVE IN %.1fs", rem);
+            int mw = assets_measure_text(gs->assets, msg, 9);
+            assets_draw_text(gs->assets, msg, (LUMPER_VIRTUAL_WIDTH - mw) / 2, by + 5, 9, WHITE);
+
+            int bar_x = bx + 14;
+            int bar_y = by + 17;
+            int bar_w = bw - 28;
+            DrawRectangle(bar_x, bar_y, bar_w, 5, (Color){ 24, 34, 52, 255 });
+            DrawRectangle(bar_x, bar_y, (int)((float)bar_w * pct), 5, local_p->tint);
+
+            const char *sub = (local_slot == 0)
+                                  ? "SPECTATING P2 - STAY ALIVE!"
+                                  : "SPECTATING P1 - STAY ALIVE!";
+            int sw = assets_measure_text(gs->assets, sub, 8);
+            assets_draw_text(gs->assets, sub, (LUMPER_VIRTUAL_WIDTH - sw) / 2, by + 25, 8, GOLD);
+        } else if (!local_p->dead && player_death_anim_done(mate_p)) {
+            float rem = player_revive_remaining(mate_p);
+            float pct = 1.0f - (rem / PLAYER_COOP_REVIVE_SEC);
+            if (pct < 0.0f) pct = 0.0f;
+            if (pct > 1.0f) pct = 1.0f;
+
+            char msg[48];
+            snprintf(msg, sizeof(msg), "%s REVIVE IN %.1fs",
+                     (mate_p->slot == 0) ? "P1" : "P2", rem);
+            int mw = assets_measure_text(gs->assets, msg, 9);
+            int bw = mw + 18;
+            int bx = (LUMPER_VIRTUAL_WIDTH - bw) / 2;
+            int by = boss_banner_visible ? 42 : 26;
+
+            DrawRectangle(bx, by, bw, 18, (Color){ 10, 16, 28, 224 });
+            DrawRectangleLines(bx, by, bw, 18, mate_p->tint);
+            assets_draw_text(gs->assets, msg, bx + 9, by + 3, 9, WHITE);
+            DrawRectangle(bx + 4, by + 14, (int)((float)(bw - 8) * pct), 2, mate_p->tint);
+        }
+    }
+
+    if (boss->state == BOSS_STATE_INTRO) {
+        float flash = 0.45f + 0.55f * fabsf(sinf(boss->anim_time * 16.0f));
+        int by = 92;
+        DrawRectangle(0, by, LUMPER_VIRTUAL_WIDTH, 48, Fade((Color){ 32, 6, 14, 255 }, 0.85f));
+        DrawLine(0, by, LUMPER_VIRTUAL_WIDTH, by, Fade(RED, flash));
+        DrawLine(0, by + 48, LUMPER_VIRTUAL_WIDTH, by + 48, Fade(RED, flash));
+
+        const char *warn = "WARNING // BOSS APPROACHING";
+        int ww = assets_measure_text(gs->assets, warn, 16);
+        assets_draw_text(gs->assets, warn, (LUMPER_VIRTUAL_WIDTH - ww) / 2, by + 8, 16,
+                         Fade((Color){ 255, 75, 95, 255 }, flash));
+
+        int nw = assets_measure_text(gs->assets, boss->name, 10);
+        assets_draw_text(gs->assets, boss->name, (LUMPER_VIRTUAL_WIDTH - nw) / 2, by + 30, 10, GOLD);
+    }
+
+    DrawRectangle(0, LUMPER_VIRTUAL_HEIGHT - 16, LUMPER_VIRTUAL_WIDTH, 16, (Color){ 8, 12, 22, 195 });
+    const char *controls = (in->active_device == INPUT_DEVICE_KEYBOARD)
+                               ? "WASD/Arrows:Move  Z/Space:Jump  X/J:Shoot/Charge  C/Shift:Dash  Esc:Pause"
+                               : "Stick/DPad:Move  A:Jump  X/RT:Shoot/Charge  B/RB/LT:Dash  Start:Pause";
+    assets_draw_text(gs->assets, controls, 6, LUMPER_VIRTUAL_HEIGHT - 13, 8, (Color){ 165, 190, 220, 255 });
 }
 '@
 
 Write-Host ""
-Write-Host "Phase 6C-1 applied cleanly. Rebuild in CLion and run 2-window localhost test!" -ForegroundColor Cyan
+Write-Host "Phase 6C-2 applied cleanly. Rebuild in CLion and run the Final Campaign Verification!" -ForegroundColor Cyan

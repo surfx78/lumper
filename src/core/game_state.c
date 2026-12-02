@@ -73,6 +73,9 @@ static void setup_current_level(GameState *gs) {
     gs->screen_timer = 0.0f;
     gs->gameover_selected = 0;
     gs->prev_remote_mask = 0;
+    gs->client_disconnected = false;
+    gs->disconnect_selected = 0;
+    gs->disconnect_timer = 0.0f;
 
     if (gs->shaders) {
         shaders_reset(gs->shaders);
@@ -122,12 +125,20 @@ const char *game_state_level_name(const GameState *gs) {
 void game_state_enter_screen(GameState *gs, GameScreen next_screen) {
     if (next_screen == SCREEN_START_MENU && gs->net) {
         net_session_disconnect(gs->net);
+        gs->session_mode = SESSION_OFFLINE_SOLO;
     }
     gs->screen = next_screen;
     gs->pause_menu_open = false;
     gs->sim_paused = false;
+    gs->client_disconnected = false;
+    gs->disconnect_selected = 0;
+    gs->disconnect_timer = 0.0f;
     gs->screen_timer = 0.0f;
     gs->gameover_selected = 0;
+    if (next_screen == SCREEN_START_MENU || next_screen == SCREEN_LOBBY) {
+        gs->net_banner_timer = 0.0f;
+        gs->net_banner_text[0] = '\0';
+    }
     if (gs->shaders) {
         shaders_reset(gs->shaders);
     }
@@ -141,6 +152,8 @@ void game_state_start_campaign(GameState *gs, GameSessionMode mode, int level_id
     gs->current_level = level_id;
     gs->pause_menu_open = false;
     gs->sim_paused = false;
+    gs->net_banner_timer = 0.0f;
+    gs->net_banner_text[0] = '\0';
     setup_current_level(gs);
     gs->screen = SCREEN_PLAYING;
 }
@@ -150,6 +163,116 @@ void game_state_restart_level(GameState *gs) {
     if (gs->session_mode == SESSION_ONLINE_HOST && gs->net) {
         net_session_host_launch_game(gs->net, gs->current_level);
     }
+}
+
+/* Phase 6C-2: Detect mid-game disconnects cleanly for both Host and Client */
+static bool handle_midgame_disconnect(GameState *gs, const InputState *in, Renderer *renderer) {
+    if (gs->session_mode == SESSION_ONLINE_HOST) {
+        if (!gs->net || !gs->net->peer_connected) {
+            gs->session_mode = SESSION_OFFLINE_SOLO;
+            projectile_pool_set_net_broadcast(&gs->projectiles, NULL);
+            if (gs->net) {
+                net_session_disconnect(gs->net);
+            }
+            snprintf(gs->net_banner_text, sizeof(gs->net_banner_text),
+                     "P2 DISCONNECTED - CONTINUING SOLO");
+            gs->net_banner_timer = 5.5f;
+            audio_play_sfx(gs->audio, SFX_UI_ERROR);
+        }
+        return false;
+    }
+
+    if (gs->session_mode == SESSION_ONLINE_CLIENT) {
+        if (!gs->net || !gs->net->peer_connected) {
+            if (!gs->client_disconnected) {
+                gs->client_disconnected = true;
+                gs->disconnect_selected = 0;
+                gs->disconnect_timer = 0.0f;
+                gs->pause_menu_open = false;
+                gs->sim_paused = false;
+                renderer_reset_shake(renderer);
+                if (in) {
+                    input_trigger_rumble(in, 0.0f, 0.0f, 0.0f);
+                }
+                audio_play_sfx(gs->audio, SFX_UI_ERROR);
+            }
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static void update_client_disconnect_modal(GameState *gs, const InputState *in, float dt) {
+    gs->disconnect_timer += dt;
+
+    if (input_is_pressed(in, INPUT_UP) || input_is_pressed(in, INPUT_DOWN)) {
+        gs->disconnect_selected = 1 - gs->disconnect_selected;
+        audio_play_sfx(gs->audio, SFX_UI_MOVE);
+    }
+
+    if (gs->disconnect_timer < 0.25f) {
+        return;
+    }
+
+    if (input_is_pressed(in, INPUT_CANCEL)) {
+        audio_play_sfx(gs->audio, SFX_UI_CANCEL);
+        game_state_enter_screen(gs, SCREEN_START_MENU);
+        return;
+    }
+
+    if (input_is_pressed(in, INPUT_CONFIRM) || input_is_pressed(in, INPUT_JUMP)) {
+        audio_play_sfx(gs->audio, SFX_UI_CONFIRM);
+        if (gs->disconnect_selected == 0) {
+            /* Keep net->status_text intact in Lobby so user sees disconnect reason */
+            gs->session_mode = SESSION_OFFLINE_SOLO;
+            game_state_enter_screen(gs, SCREEN_LOBBY);
+        } else {
+            game_state_enter_screen(gs, SCREEN_START_MENU);
+        }
+    }
+}
+
+static void render_client_disconnect_modal(const GameState *gs, const InputState *in) {
+    DrawRectangle(0, 0, LUMPER_VIRTUAL_WIDTH, LUMPER_VIRTUAL_HEIGHT, (Color){ 6, 8, 16, 205 });
+
+    int bw = 308, bh = 132;
+    int bx = (LUMPER_VIRTUAL_WIDTH - bw) / 2;
+    int by = (LUMPER_VIRTUAL_HEIGHT - bh) / 2;
+
+    DrawRectangle(bx, by, bw, bh, (Color){ 18, 12, 20, 246 });
+    DrawRectangleLines(bx, by, bw, bh, (Color){ 255, 76, 96, 255 });
+
+    const char *hdr = "CONNECTION TO HOST LOST";
+    int hw = assets_measure_text(gs->assets, hdr, 14);
+    assets_draw_text(gs->assets, hdr, (LUMPER_VIRTUAL_WIDTH - hw) / 2, by + 14, 14,
+                     (Color){ 255, 86, 102, 255 });
+
+    const char *sub = (gs->net && gs->net->status_text[0] != '\0')
+                          ? gs->net->status_text
+                          : "Host closed the session or timed out.";
+    int sw = assets_measure_text(gs->assets, sub, 8);
+    assets_draw_text(gs->assets, sub, (LUMPER_VIRTUAL_WIDTH - sw) / 2, by + 38, 8, LIGHTGRAY);
+
+    const char *opts[2] = { "RETURN TO LOBBY", "RETURN TO TITLE" };
+    for (int i = 0; i < 2; ++i) {
+        bool sel = (i == gs->disconnect_selected);
+        int ow = 166;
+        int ox = (LUMPER_VIRTUAL_WIDTH - ow) / 2;
+        int oy = by + 58 + i * 23;
+        if (sel) {
+            DrawRectangle(ox, oy - 3, ow, 19, (Color){ 76, 22, 34, 255 });
+            DrawRectangleLines(ox, oy - 3, ow, 19, (Color){ 255, 118, 128, 255 });
+            assets_draw_text(gs->assets, ">", ox + 8, oy + 1, 10, GOLD);
+        }
+        assets_draw_text(gs->assets, opts[i], ox + 22, oy + 1, 10, sel ? WHITE : GRAY);
+    }
+
+    const char *hint = (in->active_device == INPUT_DEVICE_KEYBOARD)
+                           ? "[Enter/Z] Confirm   [Esc] Title"
+                           : "[A] Confirm   [B] Title";
+    int htw = assets_measure_text(gs->assets, hint, 8);
+    assets_draw_text(gs->assets, hint, (LUMPER_VIRTUAL_WIDTH - htw) / 2, by + bh - 17, 8, SKYBLUE);
 }
 
 /* Pack Host's authoritative world into a single MTU-safe snapshot packet and flush */
@@ -194,7 +317,6 @@ static void host_broadcast_world_snap(GameState *gs, uint8_t screen_state) {
 /* Drain synchronized Host VFX, Callouts, SFX & Hit-Frame Shader events on Client */
 static void client_drain_fx_events(GameState *gs, const InputState *in, Renderer *renderer) {
     if (!gs->net) return;
-    (void)renderer;
 
     NetFxEvent ev;
     while (net_session_pop_fx_event(gs->net, &ev)) {
@@ -226,11 +348,12 @@ static void client_drain_fx_events(GameState *gs, const InputState *in, Renderer
                 if (hitstop > 0.25f) hitstop = 0.25f;
                 bool inv = (ev.flags & 1u) != 0;
 
-                /* Project Host world impact into Client's local camera viewport */
                 Vector2 vpos = { ev.x - gs->cam_pos.x, ev.y - gs->cam_pos.y };
                 shaders_trigger_hit_frame(gs->shaders, vpos, strength, inv, hitstop);
 
-                renderer_add_shake(renderer, inv ? (5.0f * strength) : (2.6f * strength), inv ? 0.22f : 0.14f);
+                renderer_add_shake(renderer,
+                                   inv ? (5.0f * strength) : (2.6f * strength),
+                                   inv ? 0.22f : 0.14f);
                 input_trigger_rumble(in,
                                      inv ? 0.78f : 0.38f,
                                      inv ? 0.60f : 0.28f,
@@ -270,12 +393,10 @@ static void client_apply_world_snap(GameState *gs, const NetWorldSnap *snap, Ren
     gs->level.boss_door_locked = (snap->world_flags & NET_WFLAG_BOSS_LOCKED) != 0;
     gs->level.boss_defeated    = (snap->world_flags & NET_WFLAG_BOSS_DEFEATED) != 0;
 
-    /* Pass NULL audio here: Phase 6C-1 streams authoritative SFX via NET_PKT_FX_EVENT */
     player_apply_net_snap(&gs->players[0], &snap->players[0], NULL);
     player_apply_net_snap(&gs->players[1], &snap->players[1], NULL);
     enemy_pool_apply_net_snap(&gs->enemies, snap, NULL);
 
-    /* Apply active projectiles */
     for (int i = 0; i < MAX_PROJECTILES; ++i) {
         if (i < (int)snap->proj_count) {
             Projectile *pr = &gs->projectiles.items[i];
@@ -370,6 +491,11 @@ static void update_playing_client(GameState *gs, const InputState *in, Renderer 
 }
 
 static void update_playing(GameState *gs, const InputState *in, Renderer *renderer, float dt) {
+    if (handle_midgame_disconnect(gs, in, renderer)) {
+        update_client_disconnect_modal(gs, in, dt);
+        return;
+    }
+
     int local_slot = game_state_local_slot(gs);
 
     if (!gs->pause_menu_open) {
@@ -429,14 +555,17 @@ static void update_playing(GameState *gs, const InputState *in, Renderer *render
         snap_camera_to_local_player(gs);
     }
 
-    if (accept_p1 && IsKeyPressed(KEY_F6)) {
-        player_kill(&gs->players[0], &gs->projectiles, gs->audio, renderer, in);
+    if (!gs->pause_menu_open && IsKeyPressed(KEY_F6)) {
+        if (online && IsKeyDown(KEY_LEFT_SHIFT) && !gs->players[1].dead) {
+            player_kill(&gs->players[1], &gs->projectiles, gs->audio, NULL, NULL);
+        } else if (!gs->players[0].dead) {
+            player_kill(&gs->players[0], &gs->projectiles, gs->audio, renderer, in);
+        }
     }
 
     player_update(&gs->players[0], in, &gs->level, &gs->projectiles, gs->audio, renderer, accept_p1, dt);
 
     if (gs->session_mode == SESSION_ONLINE_HOST) {
-        /* Reconstruct real Client P2 InputState from streamed ENet mask */
         uint16_t cur_mask = net_session_get_remote_input_mask(gs->net);
         InputState p2_in;
         memset(&p2_in, 0, sizeof(p2_in));
@@ -454,6 +583,20 @@ static void update_playing(GameState *gs, const InputState *in, Renderer *render
     enemy_pool_update(&gs->enemies, &gs->level, gs->players, active_players,
                       &gs->projectiles, gs->audio, renderer, gs->shaders,
                       in, gs->cam_pos, online, dt);
+
+    /* Phase 6C-2: Co-op Teammate Auto-Revive when one hunter falls & teammate survives */
+    if (gs->session_mode == SESSION_ONLINE_HOST) {
+        for (int i = 0; i < LUMPER_MAX_PLAYERS; ++i) {
+            Player *fallen = &gs->players[i];
+            const Player *mate = &gs->players[1 - i];
+            if (player_death_anim_done(fallen) && !mate->dead &&
+                player_revive_remaining(fallen) <= 0.0f) {
+                if (player_revive(fallen, mate, &gs->level, &gs->projectiles, gs->audio) && i == 0) {
+                    input_trigger_rumble(in, 0.35f, 0.50f, 0.10f);
+                }
+            }
+        }
+    }
 
     update_camera(gs, dt);
 
@@ -503,6 +646,11 @@ static void render_playing_world(const GameState *gs) {
 
 static void update_level_clear(GameState *gs, const InputState *in, Renderer *renderer, float dt) {
     gs->screen_timer += dt;
+
+    if (handle_midgame_disconnect(gs, in, renderer)) {
+        update_client_disconnect_modal(gs, in, dt);
+        return;
+    }
 
     if (gs->session_mode == SESSION_ONLINE_CLIENT) {
         check_client_host_launch(gs, renderer);
@@ -572,10 +720,19 @@ static void render_level_clear(const GameState *gs, const InputState *in) {
 
     int mw = assets_measure_text(gs->assets, next_msg, 10);
     assets_draw_text(gs->assets, next_msg, (LUMPER_VIRTUAL_WIDTH - mw) / 2, by + 90, 10, SKYBLUE);
+
+    if (gs->client_disconnected) {
+        render_client_disconnect_modal(gs, in);
+    }
 }
 
 static void update_game_over(GameState *gs, const InputState *in, Renderer *renderer, float dt) {
     gs->screen_timer += dt;
+
+    if (handle_midgame_disconnect(gs, in, renderer)) {
+        update_client_disconnect_modal(gs, in, dt);
+        return;
+    }
 
     if (gs->session_mode == SESSION_ONLINE_CLIENT) {
         if (check_client_host_launch(gs, renderer)) {
@@ -630,6 +787,10 @@ static void render_game_over(const GameState *gs, const InputState *in) {
                                : "[B] Disconnect & Return to Title";
         int htw = assets_measure_text(gs->assets, hint, 9);
         assets_draw_text(gs->assets, hint, (LUMPER_VIRTUAL_WIDTH - htw) / 2, 212, 9, LIGHTGRAY);
+
+        if (gs->client_disconnected) {
+            render_client_disconnect_modal(gs, in);
+        }
         return;
     }
 
@@ -655,6 +816,13 @@ static void render_game_over(const GameState *gs, const InputState *in) {
 }
 
 void game_state_update(GameState *gs, const InputState *in, Renderer *renderer, float dt) {
+    if (gs->net_banner_timer > 0.0f) {
+        gs->net_banner_timer -= dt;
+        if (gs->net_banner_timer < 0.0f) {
+            gs->net_banner_timer = 0.0f;
+        }
+    }
+
     switch (gs->screen) {
         case SCREEN_START_MENU:
             menu_start_update(gs, in, dt);
@@ -690,7 +858,9 @@ void game_state_render(const GameState *gs, const InputState *in, const Renderer
         case SCREEN_PLAYING:
             render_playing_world(gs);
             hud_render(gs, in);
-            if (gs->pause_menu_open) {
+            if (gs->client_disconnected) {
+                render_client_disconnect_modal(gs, in);
+            } else if (gs->pause_menu_open) {
                 menu_pause_render(gs, in, renderer);
             }
             break;

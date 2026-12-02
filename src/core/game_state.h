@@ -53,6 +53,13 @@ typedef struct GameState {
     /* Tracks previous P2 remote input mask on Host for crisp edge detection */
     uint16_t prev_remote_mask;
 
+    /* Phase 6C-2: Mid-Game Disconnect Recovery UI */
+    bool client_disconnected;
+    int disconnect_selected;
+    float disconnect_timer;
+    float net_banner_timer;
+    char net_banner_text[96];
+
     /* Non-owning handles to engine subsystems */
     const Assets *assets;
     const AudioSystem *audio;

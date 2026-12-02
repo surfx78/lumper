@@ -39,6 +39,7 @@ void hud_render(const GameState *gs, const InputState *in) {
     const Player *p1 = &gs->players[0];
     const Player *p2 = &gs->players[1];
     const Player *local_p = &gs->players[local_slot];
+    const Player *mate_p  = &gs->players[1 - local_slot];
     const Boss *boss = &gs->enemies.boss;
 
     DrawRectangle(0, 0, LUMPER_VIRTUAL_WIDTH, 22, (Color){ 8, 14, 24, 215 });
@@ -106,8 +107,12 @@ void hud_render(const GameState *gs, const InputState *in) {
     DrawRectangle(pip_x, 106, 14, 6, (Color){ 10, 16, 28, 210 });
     DrawRectangle(pip_x + 1, 107, 12, 4, local_p->air_dash_available ? (Color){ 80, 255, 180, 255 } : DARKGRAY);
 
+    bool boss_banner_visible = (boss->state == BOSS_STATE_INTRO ||
+                                boss->state == BOSS_STATE_ACTIVE ||
+                                boss->state == BOSS_STATE_DYING);
+
     /* Boss HP Bar */
-    if (boss->state == BOSS_STATE_INTRO || boss->state == BOSS_STATE_ACTIVE || boss->state == BOSS_STATE_DYING) {
+    if (boss_banner_visible) {
         int boss_bar_x = online ? (LUMPER_VIRTUAL_WIDTH - 46) : (LUMPER_VIRTUAL_WIDTH - 20);
         int shown_hp = boss->hp;
         if (boss->state == BOSS_STATE_INTRO) {
@@ -126,6 +131,68 @@ void hud_render(const GameState *gs, const InputState *in) {
         DrawRectangle(nx - 6, 25, nw + 12, 13, (Color){ 24, 10, 16, 210 });
         DrawRectangleLines(nx - 6, 25, nw + 12, 13, bcol);
         assets_draw_text(gs->assets, boss->name, nx, 27, 9, WHITE);
+    }
+
+    /* Phase 6C-2: Host Solo-Continuation Banner after P2 Disconnect */
+    if (gs->net_banner_timer > 0.0f && gs->net_banner_text[0] != '\0') {
+        float alpha = (gs->net_banner_timer < 0.8f) ? (gs->net_banner_timer / 0.8f) : 1.0f;
+        int tw = assets_measure_text(gs->assets, gs->net_banner_text, 9);
+        int bx = (LUMPER_VIRTUAL_WIDTH - tw - 18) / 2;
+        int by = boss_banner_visible ? 42 : 26;
+        DrawRectangle(bx, by, tw + 18, 16, Fade((Color){ 36, 22, 8, 235 }, alpha));
+        DrawRectangleLines(bx, by, tw + 18, 16, Fade(GOLD, alpha));
+        assets_draw_text(gs->assets, gs->net_banner_text, bx + 9, by + 4, 9, Fade(GOLD, alpha));
+    }
+
+    /* Phase 6C-2: Co-op Auto-Revive HUD (Fallen Banner + Survivor Pill) */
+    if (online && !gs->client_disconnected) {
+        if (player_death_anim_done(local_p) && !mate_p->dead) {
+            float rem = player_revive_remaining(local_p);
+            float pct = 1.0f - (rem / PLAYER_COOP_REVIVE_SEC);
+            if (pct < 0.0f) pct = 0.0f;
+            if (pct > 1.0f) pct = 1.0f;
+
+            int bw = 248, bh = 36;
+            int bx = (LUMPER_VIRTUAL_WIDTH - bw) / 2;
+            int by = LUMPER_VIRTUAL_HEIGHT - 56;
+            DrawRectangle(bx, by, bw, bh, (Color){ 10, 16, 28, 232 });
+            DrawRectangleLines(bx, by, bw, bh, local_p->tint);
+
+            char msg[64];
+            snprintf(msg, sizeof(msg), "HUNTER DOWN // REVIVE IN %.1fs", rem);
+            int mw = assets_measure_text(gs->assets, msg, 9);
+            assets_draw_text(gs->assets, msg, (LUMPER_VIRTUAL_WIDTH - mw) / 2, by + 5, 9, WHITE);
+
+            int bar_x = bx + 14;
+            int bar_y = by + 17;
+            int bar_w = bw - 28;
+            DrawRectangle(bar_x, bar_y, bar_w, 5, (Color){ 24, 34, 52, 255 });
+            DrawRectangle(bar_x, bar_y, (int)((float)bar_w * pct), 5, local_p->tint);
+
+            const char *sub = (local_slot == 0)
+                                  ? "SPECTATING P2 - STAY ALIVE!"
+                                  : "SPECTATING P1 - STAY ALIVE!";
+            int sw = assets_measure_text(gs->assets, sub, 8);
+            assets_draw_text(gs->assets, sub, (LUMPER_VIRTUAL_WIDTH - sw) / 2, by + 25, 8, GOLD);
+        } else if (!local_p->dead && player_death_anim_done(mate_p)) {
+            float rem = player_revive_remaining(mate_p);
+            float pct = 1.0f - (rem / PLAYER_COOP_REVIVE_SEC);
+            if (pct < 0.0f) pct = 0.0f;
+            if (pct > 1.0f) pct = 1.0f;
+
+            char msg[48];
+            snprintf(msg, sizeof(msg), "%s REVIVE IN %.1fs",
+                     (mate_p->slot == 0) ? "P1" : "P2", rem);
+            int mw = assets_measure_text(gs->assets, msg, 9);
+            int bw = mw + 18;
+            int bx = (LUMPER_VIRTUAL_WIDTH - bw) / 2;
+            int by = boss_banner_visible ? 42 : 26;
+
+            DrawRectangle(bx, by, bw, 18, (Color){ 10, 16, 28, 224 });
+            DrawRectangleLines(bx, by, bw, 18, mate_p->tint);
+            assets_draw_text(gs->assets, msg, bx + 9, by + 3, 9, WHITE);
+            DrawRectangle(bx + 4, by + 14, (int)((float)(bw - 8) * pct), 2, mate_p->tint);
+        }
     }
 
     if (boss->state == BOSS_STATE_INTRO) {

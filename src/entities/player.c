@@ -135,6 +135,88 @@ bool player_death_anim_done(const Player *p) {
     return (p != NULL && p->dead && p->death_fx_started && p->death_timer >= PLAYER_DEATH_DURATION);
 }
 
+float player_revive_remaining(const Player *p) {
+    if (!p || !p->dead || !p->death_fx_started) {
+        return 0.0f;
+    }
+    if (p->death_timer < PLAYER_DEATH_DURATION) {
+        return PLAYER_COOP_REVIVE_SEC;
+    }
+    float rem = (PLAYER_DEATH_DURATION + PLAYER_COOP_REVIVE_SEC) - p->death_timer;
+    return (rem > 0.0f) ? rem : 0.0f;
+}
+
+bool player_revive(Player *fallen,
+                   const Player *survivor,
+                   const Level *lvl,
+                   ProjectilePool *proj,
+                   const AudioSystem *audio) {
+    if (!fallen || !survivor || !lvl || !fallen->dead || survivor->dead) {
+        return false;
+    }
+
+    float rx = survivor->body.x;
+    float ry = survivor->body.y - 10.0f;
+
+    /* Clamp inside locked boss arena if shutter is closed */
+    if (lvl->boss_door_locked && lvl->boss_door_x > 0) {
+        float min_x = (float)((lvl->boss_door_x + 1) * lvl->tile_size);
+        if (rx < min_x) {
+            rx = min_x;
+        }
+    }
+
+    /* Fall back to survivor's exact Y if overhead tile is solid */
+    float ts = (float)lvl->tile_size;
+    int tx0 = (int)floorf(rx / ts);
+    int tx1 = (int)floorf((rx + fallen->body.w - 1.0f) / ts);
+    int ty0 = (int)floorf(ry / ts);
+    if (level_is_solid(lvl, tx0, ty0) || level_is_solid(lvl, tx1, ty0)) {
+        ry = survivor->body.y;
+    }
+
+    fallen->body.x = rx;
+    fallen->body.y = ry;
+    fallen->body.vx = 0.0f;
+    fallen->body.vy = -65.0f;
+    fallen->body.on_ground = false;
+    fallen->body.touching_hazard = false;
+    fallen->body.touching_goal = false;
+
+    fallen->hp = (fallen->max_hp + 1) / 2;
+    fallen->dead = false;
+    fallen->death_fx_started = false;
+    fallen->death_timer = 0.0f;
+    fallen->invuln_timer = PLAYER_REVIVE_INVULN;
+    fallen->hurt_lock_timer = 0.0f;
+    fallen->is_dashing = false;
+    fallen->is_air_dashing = false;
+    fallen->air_dash_available = true;
+    fallen->dash_jumping = false;
+    fallen->wall_sliding = false;
+    fallen->charge_time = 0.0f;
+    fallen->charge_tier = 0;
+    fallen->reached_goal = false;
+    fallen->facing = survivor->facing;
+    fallen->safe_pos = survivor->safe_pos;
+    fallen->anim = PANIM_JUMP;
+
+    for (int i = 0; i < PLAYER_DEATH_ORBS; ++i) {
+        fallen->death_orbs[i].active = false;
+    }
+
+    float cx = fallen->body.x + fallen->body.w * 0.5f;
+    float cy = fallen->body.y + fallen->body.h * 0.5f;
+    if (proj) {
+        vfx_spawn(proj, VFX_EXPLOSION_SMALL, cx, cy, fallen->facing);
+        vfx_spawn(proj, VFX_SPARKS, cx, cy, fallen->facing);
+        pop_text_spawn(proj, "REVIVED!", cx, fallen->body.y - 10.0f, true);
+    }
+    audio_play_sfx_pitch(audio, SFX_CHARGE_READY, 1.25f, 0.90f);
+    audio_play_sfx_pitch(audio, SFX_PICKUP, 1.12f, 0.85f);
+    return true;
+}
+
 static void fire_buster_shot(Player *p,
                              ProjectilePool *proj,
                              ProjectileKind kind,
@@ -252,7 +334,7 @@ void player_update(Player *p,
         p->anim_timer += dt;
         p->anim = PANIM_DEATH;
 
-        if (p->death_timer >= 0.22f) {
+        if (p->death_timer >= 0.22f && p->death_timer < PLAYER_DEATH_DURATION) {
             for (int i = 0; i < PLAYER_DEATH_ORBS; ++i) {
                 if (p->death_orbs[i].active) {
                     p->death_orbs[i].x += p->death_orbs[i].vx * dt;
@@ -587,12 +669,12 @@ void player_pack_net_snap(const Player *p, NetPlayerSnap *out) {
     out->charge_pct_u8 = (uint8_t)(cp * 255.0f);
 
     uint8_t fl = 0u;
-    if (p->facing > 0)           fl |= NET_PFLAG_FACING_RIGHT;
-    if (p->dead)                 fl |= NET_PFLAG_DEAD;
-    if (p->air_dash_available)   fl |= NET_PFLAG_AIR_DASH;
-    if (p->wall_sliding)         fl |= NET_PFLAG_WALL_SLIDING;
-    if (p->wall_slide_dir > 0)   fl |= NET_PFLAG_WALL_DIR_R;
-    if (p->invuln_timer > 0.0f)  fl |= NET_PFLAG_INVULN;
+    if (p->facing > 0)             fl |= NET_PFLAG_FACING_RIGHT;
+    if (p->dead)                   fl |= NET_PFLAG_DEAD;
+    if (p->air_dash_available)     fl |= NET_PFLAG_AIR_DASH;
+    if (p->wall_sliding)           fl |= NET_PFLAG_WALL_SLIDING;
+    if (p->wall_slide_dir > 0)     fl |= NET_PFLAG_WALL_DIR_R;
+    if (p->invuln_timer > 0.0f)    fl |= NET_PFLAG_INVULN;
     if (p->hurt_lock_timer > 0.0f) fl |= NET_PFLAG_HURT;
     if (p->is_dashing || p->dash_jumping) fl |= NET_PFLAG_DASHING;
     out->flags = fl;
@@ -636,11 +718,13 @@ void player_apply_net_snap(Player *p, const NetPlayerSnap *snap, const AudioSyst
     } else if (!p->dead && was_dead) {
         p->death_fx_started = false;
         p->death_timer = 0.0f;
+        for (int i = 0; i < PLAYER_DEATH_ORBS; ++i) {
+            p->death_orbs[i].active = false;
+        }
     } else if (p->dead) {
         p->death_timer = snap->death_timer;
     }
 
-    /* Local client audio feedback for damage & charge ready */
     if (!p->dead && p->hp < prev_hp) {
         audio_play_sfx(audio, SFX_PLAYER_HURT);
     }
@@ -671,7 +755,7 @@ void player_update_client_visuals(Player *p, float dt) {
         }
     }
 
-    if (p->dead && p->death_timer >= 0.22f) {
+    if (p->dead && p->death_timer >= 0.22f && p->death_timer < PLAYER_DEATH_DURATION) {
         for (int i = 0; i < PLAYER_DEATH_ORBS; ++i) {
             if (p->death_orbs[i].active) {
                 p->death_orbs[i].x += p->death_orbs[i].vx * dt;
@@ -829,7 +913,7 @@ void player_render(const Player *p, const Assets *assets, Vector2 cam_pos) {
             }
         }
 
-        if (p->death_timer >= 0.22f) {
+        if (p->death_timer >= 0.22f && p->death_timer < PLAYER_DEATH_DURATION) {
             float orb_t = (p->death_timer - 0.22f) / (PLAYER_DEATH_DURATION - 0.22f);
             if (orb_t > 1.0f) orb_t = 1.0f;
             float alpha = 1.0f - orb_t * orb_t;

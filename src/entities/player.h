@@ -18,6 +18,8 @@
 #define PLAYER_MAX_DUST        12
 #define PLAYER_DEATH_ORBS      16
 #define PLAYER_DEATH_DURATION  1.15f
+#define PLAYER_COOP_REVIVE_SEC 6.00f
+#define PLAYER_REVIVE_INVULN   2.00f
 
 #define PLAYER_CHARGE_T1_SEC   0.45f
 #define PLAYER_CHARGE_T2_SEC   1.10f
@@ -119,6 +121,12 @@ void player_init(Player *p, int slot, Vector2 spawn_pos);
 void player_kill(Player *p, ProjectilePool *proj, const AudioSystem *audio,
                  Renderer *renderer, const InputState *in);
 bool player_death_anim_done(const Player *p);
+float player_revive_remaining(const Player *p);
+bool player_revive(Player *fallen,
+                   const Player *survivor,
+                   const Level *lvl,
+                   ProjectilePool *proj,
+                   const AudioSystem *audio);
 
 void player_apply_damage(Player *p,
                          int dmg,
