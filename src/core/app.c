@@ -30,6 +30,10 @@ bool app_init(App *app) {
     input_init(&app->input);
     game_state_init(&app->game, &app->assets, &app->audio, &app->shaders, &app->net);
 
+    /* Phase 6C-1: Bind central Host broadcast hooks (no-ops unless Host + connected) */
+    audio_set_net_broadcast(&app->audio, &app->net);
+    shaders_set_net_broadcast(&app->shaders, &app->net, &app->game.cam_pos);
+
     app->running = true;
     return true;
 }

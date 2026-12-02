@@ -1,5 +1,6 @@
 #include "render/shaders.h"
 #include "core/config.h"
+#include "net/net.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -49,12 +50,24 @@ void shaders_reset(ShaderSystem *s) {
     s->hitstop_timer = 0.0f;
 }
 
+void shaders_set_net_broadcast(ShaderSystem *s, struct NetSession *net, const Vector2 *cam_pos_ref) {
+    if (!s) return;
+    s->net_broadcast = net;
+    s->cam_pos_ref = cam_pos_ref;
+}
+
 void shaders_trigger_hit_frame(ShaderSystem *s,
                                Vector2 virtual_pos,
                                float strength,
                                bool include_invert,
                                float hitstop_sec) {
     if (!s) return;
+
+    if (s->net_broadcast) {
+        float wx = virtual_pos.x + (s->cam_pos_ref ? s->cam_pos_ref->x : 0.0f);
+        float wy = virtual_pos.y + (s->cam_pos_ref ? s->cam_pos_ref->y : 0.0f);
+        net_session_emit_hitframe(s->net_broadcast, wx, wy, strength, include_invert, hitstop_sec);
+    }
 
     float ux = virtual_pos.x / (float)LUMPER_VIRTUAL_WIDTH;
     float uy = 1.0f - (virtual_pos.y / (float)LUMPER_VIRTUAL_HEIGHT);

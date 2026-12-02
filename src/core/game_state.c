@@ -80,6 +80,9 @@ static void setup_current_level(GameState *gs) {
 
     level_load(&gs->level, gs->current_level);
     projectile_pool_init(&gs->projectiles);
+    projectile_pool_set_net_broadcast(
+        &gs->projectiles,
+        (gs->session_mode == SESSION_ONLINE_HOST) ? gs->net : NULL);
     enemy_pool_populate_level(&gs->enemies, &gs->level);
     player_init(&gs->players[0], 0, gs->level.spawn_p1);
     player_init(&gs->players[1], 1, gs->level.spawn_p2);
@@ -149,7 +152,7 @@ void game_state_restart_level(GameState *gs) {
     }
 }
 
-/* Pack Host's authoritative world into a single MTU-safe snapshot packet */
+/* Pack Host's authoritative world into a single MTU-safe snapshot packet and flush */
 static void host_broadcast_world_snap(GameState *gs, uint8_t screen_state) {
     if (!gs->net || !gs->net->peer_connected) return;
 
@@ -185,6 +188,73 @@ static void host_broadcast_world_snap(GameState *gs, uint8_t screen_state) {
     snap.proj_count = prc;
 
     net_session_send_world_snap(gs->net, &snap);
+    net_session_flush(gs->net);
+}
+
+/* Drain synchronized Host VFX, Callouts, SFX & Hit-Frame Shader events on Client */
+static void client_drain_fx_events(GameState *gs, const InputState *in, Renderer *renderer) {
+    if (!gs->net) return;
+    (void)renderer;
+
+    NetFxEvent ev;
+    while (net_session_pop_fx_event(gs->net, &ev)) {
+        switch (ev.type) {
+            case NET_FX_VFX:
+                if (ev.subtype <= (uint8_t)VFX_EXPLOSION_BIG) {
+                    vfx_spawn(&gs->projectiles,
+                              (VfxKind)ev.subtype,
+                              ev.x,
+                              ev.y,
+                              (ev.flags & 1u) ? -1 : 1);
+                }
+                break;
+
+            case NET_FX_POPTEXT:
+                pop_text_spawn(&gs->projectiles,
+                               ev.text,
+                               ev.x,
+                               ev.y,
+                               (ev.flags & 1u) != 0);
+                break;
+
+            case NET_FX_HITFRAME: {
+                float strength = ev.a;
+                if (strength < 0.1f) strength = 0.1f;
+                if (strength > 2.0f) strength = 2.0f;
+                float hitstop = ev.b;
+                if (hitstop < 0.0f) hitstop = 0.0f;
+                if (hitstop > 0.25f) hitstop = 0.25f;
+                bool inv = (ev.flags & 1u) != 0;
+
+                /* Project Host world impact into Client's local camera viewport */
+                Vector2 vpos = { ev.x - gs->cam_pos.x, ev.y - gs->cam_pos.y };
+                shaders_trigger_hit_frame(gs->shaders, vpos, strength, inv, hitstop);
+
+                renderer_add_shake(renderer, inv ? (5.0f * strength) : (2.6f * strength), inv ? 0.22f : 0.14f);
+                input_trigger_rumble(in,
+                                     inv ? 0.78f : 0.38f,
+                                     inv ? 0.60f : 0.28f,
+                                     inv ? 0.14f : 0.08f);
+                break;
+            }
+
+            case NET_FX_SFX:
+                if (ev.subtype < (uint8_t)SFX_COUNT) {
+                    float pitch = ev.a;
+                    float vol = ev.b;
+                    if (pitch < 0.25f) pitch = 0.25f;
+                    if (pitch > 3.0f)  pitch = 3.0f;
+                    if (vol < 0.0f)    vol = 0.0f;
+                    if (vol > 1.5f)    vol = 1.5f;
+                    audio_play_sfx_pitch(gs->audio, (SfxId)ev.subtype, pitch, vol);
+                }
+                break;
+
+            case NET_FX_NONE:
+            default:
+                break;
+        }
+    }
 }
 
 /* Apply Host snapshot cleanly on the Client */
@@ -200,9 +270,10 @@ static void client_apply_world_snap(GameState *gs, const NetWorldSnap *snap, Ren
     gs->level.boss_door_locked = (snap->world_flags & NET_WFLAG_BOSS_LOCKED) != 0;
     gs->level.boss_defeated    = (snap->world_flags & NET_WFLAG_BOSS_DEFEATED) != 0;
 
-    player_apply_net_snap(&gs->players[0], &snap->players[0], gs->audio);
-    player_apply_net_snap(&gs->players[1], &snap->players[1], gs->audio);
-    enemy_pool_apply_net_snap(&gs->enemies, snap, gs->audio);
+    /* Pass NULL audio here: Phase 6C-1 streams authoritative SFX via NET_PKT_FX_EVENT */
+    player_apply_net_snap(&gs->players[0], &snap->players[0], NULL);
+    player_apply_net_snap(&gs->players[1], &snap->players[1], NULL);
+    enemy_pool_apply_net_snap(&gs->enemies, snap, NULL);
 
     /* Apply active projectiles */
     for (int i = 0; i < MAX_PROJECTILES; ++i) {
@@ -269,11 +340,12 @@ static void update_playing_client(GameState *gs, const InputState *in, Renderer 
         return;
     }
 
-    /* 1. Stream P2 local inputs to Host at 60 Hz (zeroed while Pause Menu is open!) */
+    /* 1. Stream P2 local inputs to Host at 60 Hz (zeroed while Pause Menu is open) */
     uint16_t send_mask = (!gs->pause_menu_open && !gs->players[1].dead)
                              ? input_get_tick_mask(in)
                              : 0u;
     net_session_send_client_input(gs->net, send_mask);
+    net_session_flush(gs->net);
 
     /* 2. Apply latest authoritative snapshot from Host */
     NetWorldSnap snap;
@@ -284,17 +356,17 @@ static void update_playing_client(GameState *gs, const InputState *in, Renderer 
         }
     }
 
-    /* 3. Advance smooth local animation clocks & visual trails */
-    player_update_client_visuals(&gs->players[0], dt);
-    player_update_client_visuals(&gs->players[1], dt);
-    enemy_pool_update_client_visuals(&gs->enemies, dt);
-    for (int i = 0; i < MAX_PROJECTILES; ++i) {
-        if (gs->projectiles.items[i].active) {
-            gs->projectiles.items[i].anim_time += dt;
-        }
-    }
+    /* 3. Drain synchronized combat FX, callouts, SFX & Hit-Frame Shader events */
+    client_drain_fx_events(gs, in, renderer);
 
-    update_camera(gs, dt);
+    /* 4. Advance local animations & transient FX unless frozen in Hit-Stop */
+    if (!shaders_in_hitstop(gs->shaders)) {
+        player_update_client_visuals(&gs->players[0], dt);
+        player_update_client_visuals(&gs->players[1], dt);
+        enemy_pool_update_client_visuals(&gs->enemies, dt);
+        projectile_pool_update_fx_only(&gs->projectiles, dt);
+        update_camera(gs, dt);
+    }
 }
 
 static void update_playing(GameState *gs, const InputState *in, Renderer *renderer, float dt) {
@@ -323,7 +395,7 @@ static void update_playing(GameState *gs, const InputState *in, Renderer *render
         return;
     }
 
-    /* Client branch: streams inputs + applies Host snapshots */
+    /* Client branch: streams inputs + applies Host snapshots & FX */
     if (gs->session_mode == SESSION_ONLINE_CLIENT) {
         update_playing_client(gs, in, renderer, dt);
         return;

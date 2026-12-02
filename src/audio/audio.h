@@ -4,6 +4,8 @@
 #include <raylib.h>
 #include <stdbool.h>
 
+struct NetSession;
+
 typedef enum SfxId {
     SFX_UI_MOVE = 0,
     SFX_UI_CONFIRM,
@@ -36,10 +38,12 @@ typedef struct AudioSystem {
     float master_volume;
     Sound sounds[SFX_COUNT];
     bool loaded[SFX_COUNT];
+    struct NetSession *net_broadcast;
 } AudioSystem;
 
 void audio_init(AudioSystem *audio);
 void audio_shutdown(AudioSystem *audio);
+void audio_set_net_broadcast(AudioSystem *audio, struct NetSession *net);
 void audio_play_sfx(const AudioSystem *audio, SfxId id);
 void audio_play_sfx_pitch(const AudioSystem *audio, SfxId id, float pitch, float volume);
 

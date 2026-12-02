@@ -1,5 +1,7 @@
 #include "audio/audio.h"
+#include "net/net.h"
 
+#include <stdint.h>
 #include <string.h>
 
 static const char *k_sfx_paths[SFX_COUNT] = {
@@ -27,6 +29,17 @@ static const char *k_sfx_paths[SFX_COUNT] = {
     "assets/sfx/digital/game_over.ogg",
     "assets/sfx/scifi/boss_door.ogg"
 };
+
+static bool audio_should_broadcast_sfx(SfxId id) {
+    if (id <= SFX_UI_ERROR || id >= SFX_COUNT) {
+        return false;
+    }
+    /* Stage Clear and Game Over jingles are triggered locally on screen transitions */
+    if (id == SFX_STAGE_CLEAR || id == SFX_GAME_OVER) {
+        return false;
+    }
+    return true;
+}
 
 void audio_init(AudioSystem *audio) {
     memset(audio, 0, sizeof(*audio));
@@ -65,12 +78,23 @@ void audio_shutdown(AudioSystem *audio) {
     audio->ready = false;
 }
 
+void audio_set_net_broadcast(AudioSystem *audio, struct NetSession *net) {
+    if (!audio) return;
+    audio->net_broadcast = net;
+}
+
 void audio_play_sfx(const AudioSystem *audio, SfxId id) {
     audio_play_sfx_pitch(audio, id, 1.0f, 0.80f);
 }
 
 void audio_play_sfx_pitch(const AudioSystem *audio, SfxId id, float pitch, float volume) {
-    if (!audio || !audio->ready || id < 0 || id >= SFX_COUNT || !audio->loaded[id]) {
+    if (!audio || id < 0 || id >= SFX_COUNT) {
+        return;
+    }
+    if (audio->net_broadcast && audio_should_broadcast_sfx(id)) {
+        net_session_emit_sfx(audio->net_broadcast, (uint8_t)id, pitch, volume);
+    }
+    if (!audio->ready || !audio->loaded[id]) {
         return;
     }
     SetSoundPitch(audio->sounds[id], pitch);

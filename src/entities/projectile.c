@@ -1,10 +1,19 @@
 #include "entities/projectile.h"
+#include "net/net.h"
 
 #include <math.h>
+#include <stdint.h>
 #include <string.h>
 
 void projectile_pool_init(ProjectilePool *pool) {
+    struct NetSession *saved_net = pool->net_broadcast;
     memset(pool, 0, sizeof(*pool));
+    pool->net_broadcast = saved_net;
+}
+
+void projectile_pool_set_net_broadcast(ProjectilePool *pool, struct NetSession *net) {
+    if (!pool) return;
+    pool->net_broadcast = net;
 }
 
 bool projectile_spawn(ProjectilePool *pool,
@@ -85,6 +94,12 @@ int projectile_count_by_owner(const ProjectilePool *pool, int owner_slot, bool p
 }
 
 void vfx_spawn(ProjectilePool *pool, VfxKind kind, float x, float y, int facing) {
+    if (!pool) return;
+
+    if (pool->net_broadcast) {
+        net_session_emit_vfx(pool->net_broadcast, (uint8_t)kind, x, y, facing);
+    }
+
     for (int i = 0; i < MAX_VFX_BURSTS; ++i) {
         if (!pool->vfx[i].active) {
             VfxBurst *v = &pool->vfx[i];
@@ -110,6 +125,10 @@ void vfx_spawn(ProjectilePool *pool, VfxKind kind, float x, float y, int facing)
 void pop_text_spawn(ProjectilePool *pool, const char *text, float x, float y, bool heavy) {
     if (!pool || !text) return;
 
+    if (pool->net_broadcast) {
+        net_session_emit_poptext(pool->net_broadcast, text, x, y, heavy);
+    }
+
     int slot = -1;
     for (int i = 0; i < MAX_POP_TEXTS; ++i) {
         if (!pool->popups[i].active) {
@@ -124,13 +143,40 @@ void pop_text_spawn(ProjectilePool *pool, const char *text, float x, float y, bo
     PopText *pt = &pool->popups[slot];
     memset(pt, 0, sizeof(*pt));
     pt->active = true;
-    strncpy(pt->text, text, sizeof(pt->text) - 1);
+    size_t len = strlen(text);
+    if (len >= sizeof(pt->text)) {
+        len = sizeof(pt->text) - 1;
+    }
+    memcpy(pt->text, text, len);
+    pt->text[len] = '\0';
     pt->x = x;
     pt->y = y;
     pt->vy = heavy ? -46.0f : -34.0f;
     pt->timer = 0.0f;
     pt->duration = heavy ? 0.85f : 0.62f;
     pt->heavy = heavy;
+}
+
+static void update_transient_fx(ProjectilePool *pool, float dt) {
+    for (int i = 0; i < MAX_VFX_BURSTS; ++i) {
+        VfxBurst *v = &pool->vfx[i];
+        if (!v->active) continue;
+        v->timer += dt;
+        if (v->timer >= v->duration) {
+            v->active = false;
+        }
+    }
+
+    for (int i = 0; i < MAX_POP_TEXTS; ++i) {
+        PopText *pt = &pool->popups[i];
+        if (!pt->active) continue;
+        pt->timer += dt;
+        pt->y += pt->vy * dt;
+        pt->vy *= 0.90f;
+        if (pt->timer >= pt->duration) {
+            pt->active = false;
+        }
+    }
 }
 
 void projectile_pool_update(ProjectilePool *pool, const Level *lvl, float dt) {
@@ -161,25 +207,19 @@ void projectile_pool_update(ProjectilePool *pool, const Level *lvl, float dt) {
         }
     }
 
-    for (int i = 0; i < MAX_VFX_BURSTS; ++i) {
-        VfxBurst *v = &pool->vfx[i];
-        if (!v->active) continue;
-        v->timer += dt;
-        if (v->timer >= v->duration) {
-            v->active = false;
+    update_transient_fx(pool, dt);
+}
+
+void projectile_pool_update_fx_only(ProjectilePool *pool, float dt) {
+    if (!pool) return;
+
+    for (int i = 0; i < MAX_PROJECTILES; ++i) {
+        if (pool->items[i].active) {
+            pool->items[i].anim_time += dt;
         }
     }
 
-    for (int i = 0; i < MAX_POP_TEXTS; ++i) {
-        PopText *pt = &pool->popups[i];
-        if (!pt->active) continue;
-        pt->timer += dt;
-        pt->y += pt->vy * dt;
-        pt->vy *= 0.90f;
-        if (pt->timer >= pt->duration) {
-            pt->active = false;
-        }
-    }
+    update_transient_fx(pool, dt);
 }
 
 void projectile_pool_render(const ProjectilePool *pool, const Assets *assets, Vector2 cam_pos) {

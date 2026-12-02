@@ -9,6 +9,9 @@
 #define NET_MAX_SNAP_PICKUPS 16
 #define NET_MAX_SNAP_PROJS   36
 
+#define NET_FX_QUEUE_CAP     48
+#define NET_FX_TEXT_MAX      24
+
 /* Snapshot player flags */
 #define NET_PFLAG_FACING_RIGHT  (1u << 0)
 #define NET_PFLAG_DEAD          (1u << 1)
@@ -63,6 +66,26 @@ typedef struct NetTransportEvent {
     size_t data_len;
     uint8_t data[1400];
 } NetTransportEvent;
+
+/* Phase 6C-1: Synchronized Combat FX / SFX / Hit-Frame Events */
+typedef enum NetFxType {
+    NET_FX_NONE = 0,
+    NET_FX_VFX,
+    NET_FX_POPTEXT,
+    NET_FX_HITFRAME,
+    NET_FX_SFX
+} NetFxType;
+
+typedef struct NetFxEvent {
+    NetFxType type;
+    uint8_t subtype; /* VfxKind (VFX) or SfxId (SFX) */
+    uint8_t flags;   /* bit0: facing<0 (VFX) | heavy (POPTEXT) | include_invert (HITFRAME) */
+    float x;         /* world X */
+    float y;         /* world Y */
+    float a;         /* strength (HITFRAME) | pitch (SFX) */
+    float b;         /* hitstop_sec (HITFRAME) | volume (SFX) */
+    char text[NET_FX_TEXT_MAX];
+} NetFxEvent;
 
 /* Compact Snapshot PODs (Zero engine/Raylib header dependencies) */
 typedef struct NetPlayerSnap {
@@ -181,6 +204,12 @@ typedef struct NetSession {
     bool has_new_snap;
     NetWorldSnap latest_snap;
 
+    /* Phase 6C-1: 48-Slot Client FX Ring Buffer */
+    NetFxEvent fx_queue[NET_FX_QUEUE_CAP];
+    uint32_t fx_head;
+    uint32_t fx_tail;
+    uint32_t fx_count;
+
     char status_text[96];
 } NetSession;
 
@@ -192,6 +221,7 @@ void net_session_disconnect(NetSession *s);
 bool net_session_start_host(NetSession *s, uint16_t port);
 bool net_session_start_client(NetSession *s, const char *ip, uint16_t port);
 void net_session_update(NetSession *s);
+void net_session_flush(NetSession *s);
 
 void net_session_set_ready(NetSession *s, bool ready);
 void net_session_set_level(NetSession *s, int level_id);
@@ -206,5 +236,17 @@ void net_session_send_client_input(NetSession *s, uint16_t input_mask);
 uint16_t net_session_get_remote_input_mask(const NetSession *s);
 void net_session_send_world_snap(NetSession *s, const NetWorldSnap *snap);
 bool net_session_consume_world_snap(NetSession *s, NetWorldSnap *out_snap);
+
+/* Phase 6C-1 Combat FX, SFX, Callouts & Hit-Frame Sync API */
+void net_session_emit_vfx(NetSession *s, uint8_t vfx_kind, float x, float y, int facing);
+void net_session_emit_poptext(NetSession *s, const char *text, float x, float y, bool heavy);
+void net_session_emit_hitframe(NetSession *s,
+                               float world_x,
+                               float world_y,
+                               float strength,
+                               bool include_invert,
+                               float hitstop_sec);
+void net_session_emit_sfx(NetSession *s, uint8_t sfx_id, float pitch, float volume);
+bool net_session_pop_fx_event(NetSession *s, NetFxEvent *out_ev);
 
 #endif /* LUMPER_NET_H */

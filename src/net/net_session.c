@@ -5,6 +5,25 @@
 #include <stdio.h>
 #include <string.h>
 
+static bool can_host_emit_fx(const NetSession *s) {
+    return (s != NULL &&
+            s->role == NET_ROLE_HOST &&
+            s->peer_connected &&
+            s->handshake_complete &&
+            s->transport != NULL);
+}
+
+static void fx_queue_push(NetSession *s, const NetFxEvent *ev) {
+    if (!s || !ev) return;
+    if (s->fx_count >= (uint32_t)NET_FX_QUEUE_CAP) {
+        s->fx_head = (s->fx_head + 1u) % (uint32_t)NET_FX_QUEUE_CAP;
+        s->fx_count--;
+    }
+    s->fx_queue[s->fx_tail] = *ev;
+    s->fx_tail = (s->fx_tail + 1u) % (uint32_t)NET_FX_QUEUE_CAP;
+    s->fx_count++;
+}
+
 static void send_hello(NetSession *s) {
     uint8_t buf[8];
     size_t off = 0;
@@ -71,6 +90,10 @@ void net_session_reset_gameplay_sync(NetSession *s) {
     s->last_snap_tick = 0;
     s->has_new_snap = false;
     memset(&s->latest_snap, 0, sizeof(s->latest_snap));
+    s->fx_head = 0;
+    s->fx_tail = 0;
+    s->fx_count = 0;
+    memset(s->fx_queue, 0, sizeof(s->fx_queue));
 }
 
 void net_session_disconnect(NetSession *s) {
@@ -109,7 +132,7 @@ bool net_session_start_host(NetSession *s, uint16_t port) {
     s->remote_ready = false;
     s->port = port;
     snprintf(s->status_text, sizeof(s->status_text),
-             "Hosting on UDP :%u â€” waiting for P2 to join...", (unsigned int)port);
+             "Hosting on UDP :%u - waiting for P2 to join...", (unsigned int)port);
     return true;
 }
 
@@ -130,8 +153,7 @@ bool net_session_start_client(NetSession *s, const char *ip, uint16_t port) {
     s->local_ready = true;
     s->remote_ready = false;
     s->port = port;
-    strncpy(s->target_ip, ip, sizeof(s->target_ip) - 1);
-    s->target_ip[sizeof(s->target_ip) - 1] = '\0';
+    snprintf(s->target_ip, sizeof(s->target_ip), "%s", ip);
     snprintf(s->status_text, sizeof(s->status_text),
              "Connecting to %s:%u ...", s->target_ip, (unsigned int)port);
     return true;
@@ -224,6 +246,67 @@ static void parse_world_snap(NetSession *s, const uint8_t *data, size_t len) {
     s->latest_snap = tmp;
     s->last_snap_tick = tmp.tick;
     s->has_new_snap = true;
+}
+
+static void parse_fx_event(NetSession *s, const uint8_t *data, size_t len) {
+    if (len < 2) return;
+
+    size_t off = 1; /* skip pkt_type */
+    uint8_t fx_type = net_rd_u8(data, &off);
+
+    NetFxEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = (NetFxType)fx_type;
+
+    switch (ev.type) {
+        case NET_FX_VFX:
+            if (len < 12) return;
+            ev.subtype = net_rd_u8(data, &off);
+            ev.flags   = net_rd_u8(data, &off);
+            ev.x       = net_rd_f32(data, &off);
+            ev.y       = net_rd_f32(data, &off);
+            fx_queue_push(s, &ev);
+            break;
+
+        case NET_FX_POPTEXT: {
+            if (len < 12) return;
+            ev.flags = net_rd_u8(data, &off);
+            ev.x     = net_rd_f32(data, &off);
+            ev.y     = net_rd_f32(data, &off);
+            uint8_t tlen = net_rd_u8(data, &off);
+            if (tlen >= (uint8_t)NET_FX_TEXT_MAX || off + (size_t)tlen > len) {
+                return;
+            }
+            if (tlen > 0) {
+                memcpy(ev.text, data + off, tlen);
+            }
+            ev.text[tlen] = '\0';
+            fx_queue_push(s, &ev);
+            break;
+        }
+
+        case NET_FX_HITFRAME:
+            if (len < 19) return;
+            ev.flags = net_rd_u8(data, &off);
+            ev.x     = net_rd_f32(data, &off);
+            ev.y     = net_rd_f32(data, &off);
+            ev.a     = net_rd_f32(data, &off);
+            ev.b     = net_rd_f32(data, &off);
+            fx_queue_push(s, &ev);
+            break;
+
+        case NET_FX_SFX:
+            if (len < 11) return;
+            ev.subtype = net_rd_u8(data, &off);
+            ev.a       = net_rd_f32(data, &off);
+            ev.b       = net_rd_f32(data, &off);
+            fx_queue_push(s, &ev);
+            break;
+
+        case NET_FX_NONE:
+        default:
+            break;
+    }
 }
 
 static void handle_packet(NetSession *s, const NetTransportEvent *ev) {
@@ -334,6 +417,12 @@ static void handle_packet(NetSession *s, const NetTransportEvent *ev) {
             }
             break;
 
+        case NET_PKT_FX_EVENT:
+            if (s->role == NET_ROLE_CLIENT) {
+                parse_fx_event(s, ev->data, ev->data_len);
+            }
+            break;
+
         default:
             break;
     }
@@ -344,7 +433,7 @@ void net_session_update(NetSession *s) {
 
     NetTransportEvent ev;
     int guard = 0;
-    while (guard < 64 && net_transport_poll(s->transport, &ev)) {
+    while (guard < 96 && net_transport_poll(s->transport, &ev)) {
         guard++;
         switch (ev.type) {
             case NET_EV_CONNECT:
@@ -352,10 +441,10 @@ void net_session_update(NetSession *s) {
                 if (s->role == NET_ROLE_CLIENT) {
                     send_hello(s);
                     snprintf(s->status_text, sizeof(s->status_text),
-                             "Link established â€” completing handshake...");
+                             "Link established - completing handshake...");
                 } else {
                     snprintf(s->status_text, sizeof(s->status_text),
-                             "Peer incoming â€” verifying handshake...");
+                             "Peer incoming - verifying handshake...");
                 }
                 break;
 
@@ -393,6 +482,12 @@ void net_session_update(NetSession *s) {
 
     if (s->peer_connected && s->transport) {
         s->rtt_ms = net_transport_get_rtt_ms(s->transport);
+    }
+}
+
+void net_session_flush(NetSession *s) {
+    if (s && s->transport) {
+        net_transport_flush(s->transport);
     }
 }
 
@@ -575,5 +670,95 @@ bool net_session_consume_world_snap(NetSession *s, NetWorldSnap *out_snap) {
     }
     *out_snap = s->latest_snap;
     s->has_new_snap = false;
+    return true;
+}
+
+void net_session_emit_vfx(NetSession *s, uint8_t vfx_kind, float x, float y, int facing) {
+    if (!can_host_emit_fx(s)) return;
+
+    uint8_t buf[16];
+    size_t off = 0;
+    net_wr_u8(buf, &off, (uint8_t)NET_PKT_FX_EVENT);
+    net_wr_u8(buf, &off, (uint8_t)NET_FX_VFX);
+    net_wr_u8(buf, &off, vfx_kind);
+    net_wr_u8(buf, &off, (facing < 0) ? 1u : 0u);
+    net_wr_f32(buf, &off, x);
+    net_wr_f32(buf, &off, y);
+
+    if (net_transport_send(s->transport, NET_CH_RELIABLE, buf, off, true)) {
+        s->packets_sent++;
+    }
+}
+
+void net_session_emit_poptext(NetSession *s, const char *text, float x, float y, bool heavy) {
+    if (!can_host_emit_fx(s) || !text || !*text) return;
+
+    size_t slen = strlen(text);
+    if (slen >= (size_t)NET_FX_TEXT_MAX) {
+        slen = (size_t)(NET_FX_TEXT_MAX - 1);
+    }
+
+    uint8_t buf[48];
+    size_t off = 0;
+    net_wr_u8(buf, &off, (uint8_t)NET_PKT_FX_EVENT);
+    net_wr_u8(buf, &off, (uint8_t)NET_FX_POPTEXT);
+    net_wr_u8(buf, &off, heavy ? 1u : 0u);
+    net_wr_f32(buf, &off, x);
+    net_wr_f32(buf, &off, y);
+    net_wr_u8(buf, &off, (uint8_t)slen);
+    memcpy(buf + off, text, slen);
+    off += slen;
+
+    if (net_transport_send(s->transport, NET_CH_RELIABLE, buf, off, true)) {
+        s->packets_sent++;
+    }
+}
+
+void net_session_emit_hitframe(NetSession *s,
+                               float world_x,
+                               float world_y,
+                               float strength,
+                               bool include_invert,
+                               float hitstop_sec) {
+    if (!can_host_emit_fx(s)) return;
+
+    uint8_t buf[24];
+    size_t off = 0;
+    net_wr_u8(buf, &off, (uint8_t)NET_PKT_FX_EVENT);
+    net_wr_u8(buf, &off, (uint8_t)NET_FX_HITFRAME);
+    net_wr_u8(buf, &off, include_invert ? 1u : 0u);
+    net_wr_f32(buf, &off, world_x);
+    net_wr_f32(buf, &off, world_y);
+    net_wr_f32(buf, &off, strength);
+    net_wr_f32(buf, &off, hitstop_sec);
+
+    if (net_transport_send(s->transport, NET_CH_RELIABLE, buf, off, true)) {
+        s->packets_sent++;
+    }
+}
+
+void net_session_emit_sfx(NetSession *s, uint8_t sfx_id, float pitch, float volume) {
+    if (!can_host_emit_fx(s)) return;
+
+    uint8_t buf[16];
+    size_t off = 0;
+    net_wr_u8(buf, &off, (uint8_t)NET_PKT_FX_EVENT);
+    net_wr_u8(buf, &off, (uint8_t)NET_FX_SFX);
+    net_wr_u8(buf, &off, sfx_id);
+    net_wr_f32(buf, &off, pitch);
+    net_wr_f32(buf, &off, volume);
+
+    if (net_transport_send(s->transport, NET_CH_UNRELIABLE, buf, off, false)) {
+        s->packets_sent++;
+    }
+}
+
+bool net_session_pop_fx_event(NetSession *s, NetFxEvent *out_ev) {
+    if (!s || !out_ev || s->fx_count == 0u) {
+        return false;
+    }
+    *out_ev = s->fx_queue[s->fx_head];
+    s->fx_head = (s->fx_head + 1u) % (uint32_t)NET_FX_QUEUE_CAP;
+    s->fx_count--;
     return true;
 }

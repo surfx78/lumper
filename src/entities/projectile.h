@@ -7,6 +7,8 @@
 #include <raylib.h>
 #include <stdbool.h>
 
+struct NetSession;
+
 #define MAX_PROJECTILES 80
 #define MAX_VFX_BURSTS  64
 #define MAX_POP_TEXTS   24
@@ -69,9 +71,11 @@ typedef struct ProjectilePool {
     Projectile items[MAX_PROJECTILES];
     VfxBurst vfx[MAX_VFX_BURSTS];
     PopText popups[MAX_POP_TEXTS];
+    struct NetSession *net_broadcast;
 } ProjectilePool;
 
 void projectile_pool_init(ProjectilePool *pool);
+void projectile_pool_set_net_broadcast(ProjectilePool *pool, struct NetSession *net);
 bool projectile_spawn(ProjectilePool *pool,
                       ProjectileKind kind,
                       int owner_slot,
@@ -84,6 +88,7 @@ void vfx_spawn(ProjectilePool *pool, VfxKind kind, float x, float y, int facing)
 void pop_text_spawn(ProjectilePool *pool, const char *text, float x, float y, bool heavy);
 
 void projectile_pool_update(ProjectilePool *pool, const Level *lvl, float dt);
+void projectile_pool_update_fx_only(ProjectilePool *pool, float dt);
 void projectile_pool_render(const ProjectilePool *pool, const Assets *assets, Vector2 cam_pos);
 
 #endif /* LUMPER_PROJECTILE_H */

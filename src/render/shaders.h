@@ -4,6 +4,8 @@
 #include <raylib.h>
 #include <stdbool.h>
 
+struct NetSession;
+
 typedef struct ShaderSystem {
     Shader hit_frame;
     bool loaded;
@@ -23,11 +25,16 @@ typedef struct ShaderSystem {
     float flash_duration;
     float hitstop_timer;
     Vector2 impact_uv;
+
+    /* Phase 6C-1: Host broadcast binding */
+    struct NetSession *net_broadcast;
+    const Vector2 *cam_pos_ref;
 } ShaderSystem;
 
 bool shaders_init(ShaderSystem *s);
 void shaders_shutdown(ShaderSystem *s);
 void shaders_reset(ShaderSystem *s);
+void shaders_set_net_broadcast(ShaderSystem *s, struct NetSession *net, const Vector2 *cam_pos_ref);
 
 /* Trigger full-screen impact inversion, radial chromatic burst, and combat hit-stop */
 void shaders_trigger_hit_frame(ShaderSystem *s,

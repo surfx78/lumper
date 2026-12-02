@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#define LUMPER_NET_PROTOCOL_VER  2u
+#define LUMPER_NET_PROTOCOL_VER  3u
 #define LUMPER_NET_MAX_PACKET    1400u
 #define LUMPER_NET_LEVEL_CREDITS 255u
 
@@ -22,7 +22,7 @@ typedef enum NetPacketType {
     NET_PKT_START_GAME   = 4, /* Host -> Client: synchronized mission/credits launch */
     NET_PKT_CLIENT_INPUT = 5, /* Client -> Host: 60 Hz P2 input mask */
     NET_PKT_WORLD_SNAP   = 6, /* Host -> Client: authoritative world state */
-    NET_PKT_FX_EVENT     = 7  /* Phase 6C: hit-frame shader, SFX & callouts */
+    NET_PKT_FX_EVENT     = 7  /* Phase 6C-1: synchronized VFX, callouts, SFX & Hit-Frame */
 } NetPacketType;
 
 /* Portable Little-Endian Byte Writers */
