@@ -37,6 +37,8 @@ typedef enum TextureAssetId {
     TEX_TILES_MARBLE,
     TEX_TILES_INDUSTRIAL,
     TEX_TILES_RUNNER,
+    TEX_TILES_BASE,
+    TEX_TILES_BG,
     TEX_UI_PROMPTS,
     TEX_PICKUP_ENERGY,
     TEX_COUNT
@@ -50,11 +52,26 @@ typedef struct SpriteAnimMeta {
     int row[ASSETS_MAX_ANIM_FRAMES];
 } SpriteAnimMeta;
 
+/* Auto-scanned guaranteed-opaque source rects for biome tilesets */
+typedef struct TileAtlasMeta {
+    bool valid;
+    bool has_oneway;
+    bool has_bg_strip;
+    int cell_size;
+    Rectangle top_src;
+    Rectangle fill_src;
+    Rectangle alt_fill_src;
+    Rectangle accent_src;
+    Rectangle oneway_src;
+    Rectangle bg_src;
+} TileAtlasMeta;
+
 typedef struct Assets {
     Texture2D textures[TEX_COUNT];
     bool tex_loaded[TEX_COUNT];
     int tex_bottom_pad[TEX_COUNT];
     SpriteAnimMeta tex_anim[TEX_COUNT];
+    TileAtlasMeta tex_tiles[TEX_COUNT];
 
     Font font_ui;
     Font font_title;
@@ -68,6 +85,7 @@ bool assets_has_texture(const Assets *a, TextureAssetId id);
 Texture2D assets_get_texture(const Assets *a, TextureAssetId id);
 int assets_get_bottom_pad(const Assets *a, TextureAssetId id);
 const SpriteAnimMeta *assets_get_anim(const Assets *a, TextureAssetId id);
+const TileAtlasMeta *assets_get_tile_atlas(const Assets *a, TextureAssetId id);
 
 void assets_draw_text(const Assets *a, const char *text, int x, int y, int font_size, Color color);
 int assets_measure_text(const Assets *a, const char *text, int font_size);

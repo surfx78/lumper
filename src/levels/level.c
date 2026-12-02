@@ -5,6 +5,17 @@
 #include <stdio.h>
 #include <string.h>
 
+typedef struct BiomeStyle {
+    Color sky_top;
+    Color sky_bot;
+    Color tile_tint;
+    Color accent_tint;
+    Color rim_col;
+    Color spike_col;
+    TextureAssetId main_sheet;
+    TextureAssetId accent_sheet;
+} BiomeStyle;
+
 static uint8_t char_to_tile(char ch) {
     switch (ch) {
         case '#': return (uint8_t)TILE_SOLID;
@@ -152,7 +163,6 @@ TileType level_get_tile(const Level *lvl, int tx, int ty) {
     if (ty < 0 || ty >= lvl->height) {
         return TILE_EMPTY;
     }
-    /* Locked Boss Shutter seals the entire column so players & bosses stay inside */
     if (lvl->boss_door_locked && lvl->boss_door_x > 0 && tx == lvl->boss_door_x && ty < 16) {
         return TILE_SOLID_ACCENT;
     }
@@ -178,7 +188,6 @@ bool level_is_hazard(const Level *lvl, int tx, int ty) {
 }
 
 bool level_is_goal(const Level *lvl, int tx, int ty) {
-    /* Exit Teleport Portal only activates once the Stage Boss is defeated */
     if (lvl->boss_door_x > 0 && !lvl->boss_defeated) {
         return false;
     }
@@ -212,68 +221,178 @@ float level_pixel_height(const Level *lvl) {
     return (float)(lvl->height * lvl->tile_size);
 }
 
-static void get_biome_palette(int biome,
-                              Color *sky_top, Color *sky_bot,
-                              Color *tile_tint, Color *accent_col,
-                              TextureAssetId *sheet_id) {
+static BiomeStyle get_biome_style(int biome) {
+    BiomeStyle s;
     switch (biome) {
-        case 2: /* Iron Foundry */
-            *sky_top    = (Color){ 18, 10, 12, 255 };
-            *sky_bot    = (Color){ 56, 24, 16, 255 };
-            *tile_tint  = (Color){ 210, 160, 130, 255 };
-            *accent_col = (Color){ 255, 132, 48, 255 };
-            *sheet_id   = TEX_TILES_ROCK;
+        case 2: /* Industrial Foundry */
+            s.sky_top      = (Color){ 18, 10, 12, 255 };
+            s.sky_bot      = (Color){ 68, 26, 14, 255 };
+            s.tile_tint    = (Color){ 225, 178, 148, 255 };
+            s.accent_tint  = (Color){ 255, 152, 72, 255 };
+            s.rim_col      = (Color){ 255, 140, 48, 255 };
+            s.spike_col    = (Color){ 255, 92, 42, 255 };
+            s.main_sheet   = TEX_TILES_INDUSTRIAL;
+            s.accent_sheet = TEX_TILES_ROCK;
             break;
         case 3: /* Cryo-Bio Lab */
-            *sky_top    = (Color){ 6, 18, 24, 255 };
-            *sky_bot    = (Color){ 16, 52, 62, 255 };
-            *tile_tint  = (Color){ 150, 220, 235, 255 };
-            *accent_col = (Color){ 72, 245, 220, 255 };
-            *sheet_id   = TEX_TILES_MARBLE;
+            s.sky_top      = (Color){ 5, 18, 26, 255 };
+            s.sky_bot      = (Color){ 14, 58, 72, 255 };
+            s.tile_tint    = (Color){ 165, 228, 242, 255 };
+            s.accent_tint  = (Color){ 110, 245, 232, 255 };
+            s.rim_col      = (Color){ 72, 245, 225, 255 };
+            s.spike_col    = (Color){ 90, 235, 255, 255 };
+            s.main_sheet   = TEX_TILES_MARBLE;
+            s.accent_sheet = TEX_TILES_RUNNER;
             break;
         case 4: /* Subterranean Bore */
-            *sky_top    = (Color){ 14, 10, 22, 255 };
-            *sky_bot    = (Color){ 40, 24, 54, 255 };
-            *tile_tint  = (Color){ 185, 155, 215, 255 };
-            *accent_col = (Color){ 210, 120, 255, 255 };
-            *sheet_id   = TEX_TILES_ROCK;
+            s.sky_top      = (Color){ 13, 9, 22, 255 };
+            s.sky_bot      = (Color){ 42, 22, 54, 255 };
+            s.tile_tint    = (Color){ 195, 162, 222, 255 };
+            s.accent_tint  = (Color){ 235, 155, 255, 255 };
+            s.rim_col      = (Color){ 210, 128, 255, 255 };
+            s.spike_col    = (Color){ 255, 76, 145, 255 };
+            s.main_sheet   = TEX_TILES_ROCK;
+            s.accent_sheet = TEX_TILES_INDUSTRIAL;
             break;
         case 5: /* Lumper Citadel */
-            *sky_top    = (Color){ 16, 6, 14, 255 };
-            *sky_bot    = (Color){ 54, 16, 30, 255 };
-            *tile_tint  = (Color){ 195, 170, 195, 255 };
-            *accent_col = (Color){ 255, 72, 105, 255 };
-            *sheet_id   = TEX_TILES_STONE;
+            s.sky_top      = (Color){ 16, 5, 14, 255 };
+            s.sky_bot      = (Color){ 58, 14, 30, 255 };
+            s.tile_tint    = (Color){ 210, 180, 205, 255 };
+            s.accent_tint  = (Color){ 255, 108, 132, 255 };
+            s.rim_col      = (Color){ 255, 72, 105, 255 };
+            s.spike_col    = (Color){ 255, 52, 84, 255 };
+            s.main_sheet   = TEX_TILES_RUNNER;
+            s.accent_sheet = TEX_TILES_INDUSTRIAL;
             break;
         case 1:
         default: /* Outpost Perimeter */
-            *sky_top    = (Color){ 8, 14, 26, 255 };
-            *sky_bot    = (Color){ 20, 38, 66, 255 };
-            *tile_tint  = (Color){ 165, 200, 230, 255 };
-            *accent_col = (Color){ 56, 189, 248, 255 };
-            *sheet_id   = TEX_TILES_STONE;
+            s.sky_top      = (Color){ 8, 14, 28, 255 };
+            s.sky_bot      = (Color){ 22, 44, 78, 255 };
+            s.tile_tint    = (Color){ 178, 210, 238, 255 };
+            s.accent_tint  = (Color){ 95, 210, 255, 255 };
+            s.rim_col      = (Color){ 56, 195, 255, 255 };
+            s.spike_col    = (Color){ 255, 64, 84, 255 };
+            s.main_sheet   = TEX_TILES_BASE;
+            s.accent_sheet = TEX_TILES_STONE;
             break;
+    }
+    return s;
+}
+
+static void render_biome_backdrop(const Level *lvl, const Assets *assets,
+                                  const BiomeStyle *st, Vector2 cam_pos, float time_sec) {
+    DrawRectangleGradientV(0, 0, LUMPER_VIRTUAL_WIDTH, LUMPER_VIRTUAL_HEIGHT, st->sky_top, st->sky_bot);
+
+    /* Subtle horizon strip sampled from assets/tilesets/base/backgrounds_packed.png */
+    const TileAtlasMeta *bg_meta = assets_get_tile_atlas(assets, TEX_TILES_BG);
+    if (bg_meta->valid && bg_meta->has_bg_strip && (lvl->biome == 1 || lvl->biome == 3 || lvl->biome == 5)) {
+        Texture2D bg_tex = assets_get_texture(assets, TEX_TILES_BG);
+        int step = 48;
+        int off = ((int)(cam_pos.x * 0.12f)) % step;
+        if (off < 0) off += step;
+        Color ridge_tint = Fade(st->rim_col, (lvl->biome == 1) ? 0.22f : 0.15f);
+        for (int x = -off; x < LUMPER_VIRTUAL_WIDTH + step; x += step) {
+            Rectangle dst = { (float)x, (float)(LUMPER_VIRTUAL_HEIGHT - 84), (float)step, 48.0f };
+            DrawTexturePro(bg_tex, bg_meta->bg_src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, ridge_tint);
+        }
+    }
+
+    if (lvl->biome == 1) {
+        /* Outpost Perimeter: stars, radar towers & blinking beacons */
+        for (int i = 0; i < 24; ++i) {
+            int sx = ((i * 73 + 19) - (int)(cam_pos.x * 0.05f)) % LUMPER_VIRTUAL_WIDTH;
+            if (sx < 0) sx += LUMPER_VIRTUAL_WIDTH;
+            int sy = 26 + (i * 29) % 92;
+            float tw = 0.35f + 0.65f * fabsf(sinf(time_sec * 2.2f + (float)i));
+            DrawPixel(sx, sy, Fade(WHITE, tw * 0.65f));
+        }
+        int par = ((int)(cam_pos.x * 0.22f)) % 88;
+        if (par < 0) par += 88;
+        for (int x = -par; x < LUMPER_VIRTUAL_WIDTH + 88; x += 88) {
+            int idx = (x + par + (int)(cam_pos.x * 0.22f)) / 88;
+            int h = 76 + ((idx * 37) & 47);
+            int top = LUMPER_VIRTUAL_HEIGHT - h;
+            DrawRectangle(x, top, 26, h, Fade(st->rim_col, 0.09f));
+            DrawRectangleLines(x, top, 26, h, Fade(st->rim_col, 0.18f));
+            DrawLine(x + 13, top - 16, x + 13, top, Fade(st->rim_col, 0.35f));
+            if (((int)(time_sec * 3.0f) + idx) % 2 == 0) {
+                DrawCircle(x + 13, top - 16, 1.5f, (Color){ 255, 80, 96, 200 });
+            }
+        }
+    } else if (lvl->biome == 2) {
+        /* Industrial Foundry: furnace glow, steel trusses & rising embers */
+        DrawRectangleGradientV(0, LUMPER_VIRTUAL_HEIGHT - 96, LUMPER_VIRTUAL_WIDTH, 96,
+                               Fade(ORANGE, 0.0f), Fade((Color){ 255, 95, 24, 255 }, 0.32f));
+        int par = ((int)(cam_pos.x * 0.24f)) % 72;
+        if (par < 0) par += 72;
+        for (int x = -par; x < LUMPER_VIRTUAL_WIDTH + 72; x += 72) {
+            DrawRectangle(x, 22, 14, LUMPER_VIRTUAL_HEIGHT, Fade((Color){ 20, 8, 6, 255 }, 0.42f));
+            for (int y = 26; y < LUMPER_VIRTUAL_HEIGHT; y += 22) {
+                DrawLine(x, y, x + 14, y + 14, Fade(st->rim_col, 0.16f));
+                DrawLine(x + 14, y, x, y + 14, Fade(st->rim_col, 0.16f));
+            }
+        }
+        for (int i = 0; i < 18; ++i) {
+            int ex = ((i * 59 + (int)(sinf(time_sec + (float)i) * 8.0f)) - (int)(cam_pos.x * 0.30f)) % LUMPER_VIRTUAL_WIDTH;
+            if (ex < 0) ex += LUMPER_VIRTUAL_WIDTH;
+            int ey = LUMPER_VIRTUAL_HEIGHT - (((int)(time_sec * (24.0f + (float)(i % 5) * 6.0f)) + i * 31) % 190);
+            DrawRectangle(ex, ey, 2, 2, Fade(GOLD, 0.65f));
+        }
+    } else if (lvl->biome == 3) {
+        /* Cryo-Bio Lab: containment tubes, pulsing fluid levels & frost motes */
+        int par = ((int)(cam_pos.x * 0.25f)) % 76;
+        if (par < 0) par += 76;
+        for (int x = -par; x < LUMPER_VIRTUAL_WIDTH + 76; x += 76) {
+            DrawRectangle(x + 12, 30, 22, LUMPER_VIRTUAL_HEIGHT - 50, Fade(st->rim_col, 0.07f));
+            DrawRectangleLines(x + 12, 30, 22, LUMPER_VIRTUAL_HEIGHT - 50, Fade(st->rim_col, 0.22f));
+            int by = LUMPER_VIRTUAL_HEIGHT - 30 - (((int)(time_sec * 22.0f) + x) % 150);
+            DrawCircleLines(x + 23, by, 3.0f, Fade(WHITE, 0.32f));
+        }
+        for (int i = 0; i < 18; ++i) {
+            int fx = ((i * 67 + (int)(time_sec * 10.0f)) - (int)(cam_pos.x * 0.20f)) % LUMPER_VIRTUAL_WIDTH;
+            if (fx < 0) fx += LUMPER_VIRTUAL_WIDTH;
+            int fy = 26 + ((int)(time_sec * 16.0f) + i * 37) % (LUMPER_VIRTUAL_HEIGHT - 40);
+            DrawPixel(fx, fy, Fade((Color){ 195, 250, 255, 255 }, 0.70f));
+        }
+    } else if (lvl->biome == 4) {
+        /* Subterranean Bore: cavern ribs, stalactites & mining floodlamps */
+        int par = ((int)(cam_pos.x * 0.22f)) % 64;
+        if (par < 0) par += 64;
+        for (int x = -par; x < LUMPER_VIRTUAL_WIDTH + 64; x += 64) {
+            int sh = 26 + ((x + par) * 17) % 34;
+            DrawTriangle((Vector2){ (float)x, 22.0f },
+                         (Vector2){ (float)(x + 18), (float)(22 + sh) },
+                         (Vector2){ (float)(x + 36), 22.0f },
+                         Fade((Color){ 18, 10, 28, 255 }, 0.55f));
+            DrawRectangle(x + 28, 22, 6, LUMPER_VIRTUAL_HEIGHT, Fade(st->rim_col, 0.08f));
+            DrawCircle(x + 31, 68, 2.0f, Fade(GOLD, 0.55f));
+        }
+    } else {
+        /* Lumper Citadel: fortress spires & crackling reactor conduits */
+        int par = ((int)(cam_pos.x * 0.22f)) % 80;
+        if (par < 0) par += 80;
+        float pulse = 0.45f + 0.55f * fabsf(sinf(time_sec * 4.5f));
+        for (int x = -par; x < LUMPER_VIRTUAL_WIDTH + 80; x += 80) {
+            DrawRectangle(x + 8, 46, 30, LUMPER_VIRTUAL_HEIGHT - 46, Fade((Color){ 24, 6, 16, 255 }, 0.55f));
+            DrawTriangle((Vector2){ (float)(x + 23), 24.0f },
+                         (Vector2){ (float)(x + 8), 46.0f },
+                         (Vector2){ (float)(x + 38), 46.0f },
+                         Fade(st->rim_col, 0.16f));
+            DrawLine(x + 23, 30, x + 23, LUMPER_VIRTUAL_HEIGHT, Fade(st->rim_col, 0.20f * pulse));
+        }
+    }
+
+    /* Mid-ground structural parallax beams */
+    int par_mid = ((int)(cam_pos.x * 0.45f)) % 48;
+    if (par_mid < 0) par_mid += 48;
+    for (int x = -par_mid; x < LUMPER_VIRTUAL_WIDTH + 48; x += 48) {
+        DrawLine(x, 22, x, LUMPER_VIRTUAL_HEIGHT, Fade(WHITE, 0.04f));
     }
 }
 
 void level_render(const Level *lvl, const Assets *assets, Vector2 cam_pos, float time_sec) {
-    Color sky_top, sky_bot, tile_tint, accent_col;
-    TextureAssetId sheet_id;
-    get_biome_palette(lvl->biome, &sky_top, &sky_bot, &tile_tint, &accent_col, &sheet_id);
-
-    DrawRectangleGradientV(0, 0, LUMPER_VIRTUAL_WIDTH, LUMPER_VIRTUAL_HEIGHT, sky_top, sky_bot);
-
-    int par_far = ((int)(cam_pos.x * 0.20f)) % 64;
-    for (int x = -par_far; x < LUMPER_VIRTUAL_WIDTH + 64; x += 64) {
-        int pillar_h = 70 + ((x + par_far) * 13 % 55);
-        DrawRectangle(x, LUMPER_VIRTUAL_HEIGHT - pillar_h, 28, pillar_h, Fade(accent_col, 0.08f));
-        DrawLine(x, LUMPER_VIRTUAL_HEIGHT - pillar_h, x, LUMPER_VIRTUAL_HEIGHT, Fade(accent_col, 0.16f));
-    }
-
-    int par_mid = ((int)(cam_pos.x * 0.45f)) % 40;
-    for (int x = -par_mid; x < LUMPER_VIRTUAL_WIDTH + 40; x += 40) {
-        DrawLine(x, 0, x, LUMPER_VIRTUAL_HEIGHT, Fade(WHITE, 0.04f));
-    }
+    BiomeStyle st = get_biome_style(lvl->biome);
+    render_biome_backdrop(lvl, assets, &st, cam_pos, time_sec);
 
     int ts = lvl->tile_size;
     int x0 = (int)floorf(cam_pos.x / (float)ts) - 1;
@@ -286,8 +405,21 @@ void level_render(const Level *lvl, const Assets *assets, Vector2 cam_pos, float
     if (x1 >= lvl->width)  x1 = lvl->width - 1;
     if (y1 >= lvl->height) y1 = lvl->height - 1;
 
-    bool has_sheet = assets_has_texture(assets, sheet_id);
-    Texture2D sheet = has_sheet ? assets_get_texture(assets, sheet_id) : (Texture2D){ 0 };
+    TextureAssetId main_id = st.main_sheet;
+    const TileAtlasMeta *main_meta = assets_get_tile_atlas(assets, main_id);
+    if (!main_meta->valid) {
+        main_id = TEX_TILES_STONE;
+        main_meta = assets_get_tile_atlas(assets, main_id);
+    }
+    Texture2D main_tex = main_meta->valid ? assets_get_texture(assets, main_id) : (Texture2D){ 0 };
+
+    TextureAssetId acc_id = st.accent_sheet;
+    const TileAtlasMeta *acc_meta = assets_get_tile_atlas(assets, acc_id);
+    if (!acc_meta->valid) {
+        acc_id = main_id;
+        acc_meta = main_meta;
+    }
+    Texture2D acc_tex = acc_meta->valid ? assets_get_texture(assets, acc_id) : (Texture2D){ 0 };
 
     for (int ty = y0; ty <= y1; ++ty) {
         for (int tx = x0; tx <= x1; ++tx) {
@@ -298,28 +430,37 @@ void level_render(const Level *lvl, const Assets *assets, Vector2 cam_pos, float
             float wy = (float)(ty * ts) - cam_pos.y;
             int ix = (int)floorf(wx);
             int iy = (int)floorf(wy);
+            Rectangle dst = { (float)ix, (float)iy, (float)ts, (float)ts };
 
             if (t == TILE_SOLID || t == TILE_SOLID_ACCENT) {
                 bool solid_up    = level_is_solid(lvl, tx, ty - 1);
+                bool solid_down  = level_is_solid(lvl, tx, ty + 1);
                 bool solid_left  = level_is_solid(lvl, tx - 1, ty);
                 bool solid_right = level_is_solid(lvl, tx + 1, ty);
 
-                if (has_sheet) {
-                    int sx = (t == TILE_SOLID_ACCENT) ? 36 : 18;
-                    int sy = (t == TILE_SOLID_ACCENT) ? 18 : (solid_up ? 18 : 0);
-                    Rectangle src = { (float)sx, (float)sy, 18.0f, 18.0f };
-                    Rectangle dst = { (float)ix, (float)iy, (float)ts, (float)ts };
-                    Color tint = (t == TILE_SOLID_ACCENT) ? accent_col : tile_tint;
-                    DrawTexturePro(sheet, src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, tint);
+                if (t == TILE_SOLID_ACCENT && acc_meta->valid) {
+                    Rectangle src = (!solid_up) ? acc_meta->top_src : acc_meta->accent_src;
+                    DrawTexturePro(acc_tex, src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, st.accent_tint);
+                } else if (main_meta->valid) {
+                    Rectangle src;
+                    if (!solid_up) {
+                        src = main_meta->top_src;
+                    } else if (((tx * 7 + ty * 13) & 3) == 0) {
+                        src = main_meta->alt_fill_src;
+                    } else {
+                        src = main_meta->fill_src;
+                    }
+                    DrawTexturePro(main_tex, src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, st.tile_tint);
                 } else {
                     Color fill = (t == TILE_SOLID_ACCENT) ? (Color){ 48, 64, 88, 255 } : (Color){ 32, 46, 66, 255 };
                     DrawRectangle(ix, iy, ts, ts, fill);
                     DrawRectangleLines(ix, iy, ts, ts, (Color){ 54, 78, 108, 255 });
                 }
 
-                if (!solid_up)    DrawRectangle(ix, iy, ts, 2, accent_col);
-                if (!solid_left)  DrawLine(ix, iy, ix, iy + ts - 1, Fade(accent_col, 0.55f));
-                if (!solid_right) DrawLine(ix + ts - 1, iy, ix + ts - 1, iy + ts - 1, Fade(accent_col, 0.55f));
+                if (!solid_up)    DrawRectangle(ix, iy, ts, 2, st.rim_col);
+                if (!solid_left)  DrawLine(ix, iy, ix, iy + ts - 1, Fade(st.rim_col, 0.55f));
+                if (!solid_right) DrawLine(ix + ts - 1, iy, ix + ts - 1, iy + ts - 1, Fade(st.rim_col, 0.55f));
+                if (!solid_down)  DrawLine(ix, iy + ts - 1, ix + ts - 1, iy + ts - 1, Fade(BLACK, 0.45f));
             } else if (t == TILE_CONVEYOR_L || t == TILE_CONVEYOR_R) {
                 int dir = (t == TILE_CONVEYOR_R) ? 1 : -1;
                 DrawRectangle(ix, iy, ts, ts, (Color){ 36, 40, 48, 255 });
@@ -339,16 +480,25 @@ void level_render(const Level *lvl, const Assets *assets, Vector2 cam_pos, float
                 DrawCircle(ix + 4, iy + 11, 2.0f, (Color){ 130, 140, 155, 255 });
                 DrawCircle(ix + ts - 4, iy + 11, 2.0f, (Color){ 130, 140, 155, 255 });
             } else if (t == TILE_ICE) {
-                DrawRectangle(ix, iy, ts, ts, (Color){ 95, 205, 238, 235 });
-                DrawRectangle(ix, iy, ts, 3, (Color){ 215, 250, 255, 255 });
-                DrawLine(ix + 2, iy + 11, ix + 8, iy + 5, Fade(WHITE, 0.72f));
-                DrawLine(ix + 8, iy + 13, ix + 14, iy + 7, Fade(WHITE, 0.55f));
-                DrawRectangleLines(ix, iy, ts, ts, (Color){ 155, 240, 255, 255 });
+                if (main_meta->valid) {
+                    DrawTexturePro(main_tex, main_meta->top_src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f,
+                                   (Color){ 135, 232, 255, 255 });
+                }
+                DrawRectangle(ix, iy, ts, ts, Fade((Color){ 110, 220, 255, 255 }, 0.48f));
+                DrawRectangle(ix, iy, ts, 3, (Color){ 220, 252, 255, 255 });
+                DrawLine(ix + 2, iy + 11, ix + 8, iy + 5, Fade(WHITE, 0.78f));
+                DrawLine(ix + 8, iy + 13, ix + 14, iy + 7, Fade(WHITE, 0.60f));
+                DrawRectangleLines(ix, iy, ts, ts, (Color){ 165, 245, 255, 255 });
             } else if (t == TILE_CRACKED) {
                 float pulse = 0.55f + 0.45f * sinf(time_sec * 6.0f + (float)tx);
-                DrawRectangle(ix, iy, ts, ts, (Color){ 54, 44, 48, 255 });
-                DrawRectangleLines(ix, iy, ts, ts, (Color){ 135, 112, 92, 255 });
-                Color crack = Fade((Color){ 255, 200, 72, 255 }, pulse);
+                if (acc_meta->valid) {
+                    DrawTexturePro(acc_tex, acc_meta->accent_src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f,
+                                   (Color){ 165, 132, 110, 255 });
+                } else {
+                    DrawRectangle(ix, iy, ts, ts, (Color){ 54, 44, 48, 255 });
+                }
+                DrawRectangleLines(ix, iy, ts, ts, (Color){ 210, 165, 95, 255 });
+                Color crack = Fade((Color){ 255, 210, 72, 255 }, pulse);
                 DrawLine(ix + 2, iy + 3, ix + 8, iy + 8, crack);
                 DrawLine(ix + 8, iy + 8, ix + 13, iy + 5, crack);
                 DrawLine(ix + 8, iy + 8, ix + 5, iy + 14, crack);
@@ -359,7 +509,6 @@ void level_render(const Level *lvl, const Assets *assets, Vector2 cam_pos, float
                 Color col = lvl->checkpoint_active
                                 ? (Color){ 72, 255, 190, 255 }
                                 : (Color){ 180, 145, 70, 255 };
-                /* Pedestal & holographic beacon pole */
                 DrawRectangle(ix + 2, iy + ts - 4, ts - 4, 4, (Color){ 46, 58, 76, 255 });
                 DrawRectangle(ix + 7, iy - 12, 2, ts + 8, (Color){ 120, 145, 175, 255 });
                 DrawCircle(ix + 8, iy - 12, 4.0f + (lvl->checkpoint_active ? pulse * 1.5f : 0.0f),
@@ -370,23 +519,27 @@ void level_render(const Level *lvl, const Assets *assets, Vector2 cam_pos, float
                     assets_draw_text(assets, "CP", ix + 2, iy - 24, 8, col);
                 }
             } else if (t == TILE_ONEWAY) {
-                DrawRectangle(ix, iy, ts, 5, (Color){ 36, 52, 74, 240 });
-                DrawRectangle(ix, iy, ts, 2, (Color){ 110, 235, 255, 255 });
-                DrawLine(ix + 2, iy + 5, ix + 5, iy + 8, Fade(accent_col, 0.5f));
-                DrawLine(ix + ts - 3, iy + 5, ix + ts - 6, iy + 8, Fade(accent_col, 0.5f));
+                if (main_meta->valid && main_meta->has_oneway) {
+                    DrawTexturePro(main_tex, main_meta->oneway_src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, st.tile_tint);
+                    DrawRectangle(ix, iy, ts, 2, st.rim_col);
+                } else {
+                    DrawRectangle(ix, iy, ts, 5, (Color){ 36, 52, 74, 240 });
+                    DrawRectangle(ix, iy, ts, 2, st.rim_col);
+                    DrawLine(ix + 2, iy + 5, ix + 5, iy + 8, Fade(st.rim_col, 0.5f));
+                    DrawLine(ix + ts - 3, iy + 5, ix + ts - 6, iy + 8, Fade(st.rim_col, 0.5f));
+                }
             } else if (t == TILE_HAZARD) {
                 float glow = 0.65f + 0.35f * sinf(time_sec * 8.0f + (float)tx);
-                Color spk = (Color){ 255, 64, 84, 255 };
                 Color tip = Fade(GOLD, glow);
                 for (int s = 0; s < 2; ++s) {
                     float bx = (float)(ix + s * 8);
                     Vector2 p1 = { bx + 4.0f, (float)(iy + 2) };
                     Vector2 p2 = { bx,        (float)(iy + ts) };
                     Vector2 p3 = { bx + 8.0f, (float)(iy + ts) };
-                    DrawTriangle(p1, p2, p3, spk);
+                    DrawTriangle(p1, p2, p3, st.spike_col);
                     DrawPixel((int)(bx + 4.0f), iy + 2, tip);
                 }
-                DrawRectangle(ix, iy + ts - 2, ts, 2, (Color){ 140, 20, 38, 255 });
+                DrawRectangle(ix, iy + ts - 2, ts, 2, (Color){ 90, 18, 32, 255 });
             } else if (t == TILE_GOAL) {
                 bool open = (lvl->boss_door_x <= 0 || lvl->boss_defeated);
                 float pulse = 0.5f + 0.5f * sinf(time_sec * 5.0f);

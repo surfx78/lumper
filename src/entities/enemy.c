@@ -187,44 +187,49 @@ void enemy_pool_populate_level(EnemyPool *pool, const Level *lvl, bool coop_mode
 
     switch (lvl->id) {
         case 1:
-            spawn_enemy(pool, ENEMY_SPIDER, 13, 14, 34.0f);
-            spawn_enemy(pool, ENEMY_WASP,   24, 12, 48.0f);
-            spawn_enemy(pool, ENEMY_SCARAB, 31, 14, 24.0f);
-            spawn_enemy(pool, ENEMY_HORNET, 45,  6, 44.0f);
-            spawn_enemy(pool, ENEMY_SPIDER, 48,  7, 30.0f);
+            spawn_enemy(pool, ENEMY_SPIDER, 13, 14, 32.0f);
+            spawn_enemy(pool, ENEMY_WASP,   24, 10, 44.0f);
+            spawn_enemy(pool, ENEMY_SCARAB, 30, 14, 20.0f);
+            spawn_enemy(pool, ENEMY_HORNET, 47,  6, 40.0f);
+            spawn_enemy(pool, ENEMY_SPIDER, 48,  8, 28.0f);
             spawn_enemy(pool, ENEMY_WASP,   56,  9, 44.0f);
-            spawn_enemy(pool, ENEMY_SCARAB, 61, 14, 24.0f);
+            spawn_enemy(pool, ENEMY_SCARAB, 60, 14, 24.0f);
             break;
         case 2:
-            spawn_enemy(pool, ENEMY_WASP,   16, 11, 48.0f);
-            spawn_enemy(pool, ENEMY_SCARAB, 27, 13, 28.0f);
-            spawn_enemy(pool, ENEMY_HORNET, 42,  7, 46.0f);
-            spawn_enemy(pool, ENEMY_SPIDER, 44,  9, 30.0f);
-            spawn_enemy(pool, ENEMY_SCARAB, 52,  9, 26.0f);
-            spawn_enemy(pool, ENEMY_ALIEN,  60, 13, 36.0f);
+            spawn_enemy(pool, ENEMY_SPIDER, 12, 14, 28.0f);
+            spawn_enemy(pool, ENEMY_WASP,   20, 11, 46.0f);
+            spawn_enemy(pool, ENEMY_SCARAB, 34, 14, 24.0f);
+            spawn_enemy(pool, ENEMY_HORNET, 45,  7, 44.0f);
+            spawn_enemy(pool, ENEMY_SCARAB, 50,  9, 22.0f);
+            spawn_enemy(pool, ENEMY_ALIEN,  59, 14, 34.0f);
+            spawn_enemy(pool, ENEMY_WASP,   62, 10, 38.0f);
             break;
         case 3:
-            spawn_enemy(pool, ENEMY_ALIEN,  19, 10, 32.0f);
-            spawn_enemy(pool, ENEMY_WASP,   32,  5, 48.0f);
-            spawn_enemy(pool, ENEMY_SCARAB, 34,  6, 26.0f);
-            spawn_enemy(pool, ENEMY_HORNET, 45,  7, 48.0f);
-            spawn_enemy(pool, ENEMY_ALIEN,  59, 13, 36.0f);
-            spawn_enemy(pool, ENEMY_WASP,   62,  9, 40.0f);
+            spawn_enemy(pool, ENEMY_ALIEN,  18, 14, 34.0f);
+            spawn_enemy(pool, ENEMY_WASP,   26,  9, 46.0f);
+            spawn_enemy(pool, ENEMY_SCARAB, 35, 11, 22.0f);
+            spawn_enemy(pool, ENEMY_HORNET, 45,  6, 46.0f);
+            spawn_enemy(pool, ENEMY_SPIDER, 47, 13, 28.0f);
+            spawn_enemy(pool, ENEMY_ALIEN,  57, 14, 36.0f);
+            spawn_enemy(pool, ENEMY_WASP,   62, 10, 40.0f);
             break;
         case 4:
-            spawn_enemy(pool, ENEMY_SPIDER, 11, 13, 28.0f);
-            spawn_enemy(pool, ENEMY_HORNET, 24,  9, 48.0f);
-            spawn_enemy(pool, ENEMY_WASP,   36,  8, 48.0f);
-            spawn_enemy(pool, ENEMY_SCARAB, 48, 12, 26.0f);
-            spawn_enemy(pool, ENEMY_ALIEN,  60, 12, 34.0f);
+            spawn_enemy(pool, ENEMY_SPIDER, 11, 14, 28.0f);
+            spawn_enemy(pool, ENEMY_HORNET, 22,  8, 46.0f);
+            spawn_enemy(pool, ENEMY_WASP,   34,  8, 44.0f);
+            spawn_enemy(pool, ENEMY_SCARAB, 46, 14, 26.0f);
+            spawn_enemy(pool, ENEMY_HORNET, 53,  8, 42.0f);
+            spawn_enemy(pool, ENEMY_ALIEN,  59, 14, 34.0f);
             break;
         case 5:
         default:
-            spawn_enemy(pool, ENEMY_HORNET, 16,  9, 44.0f);
-            spawn_enemy(pool, ENEMY_WASP,   26,  7, 40.0f);
-            spawn_enemy(pool, ENEMY_SCARAB, 39, 10, 26.0f);
-            spawn_enemy(pool, ENEMY_ALIEN,  56,  7, 32.0f);
-            spawn_enemy(pool, ENEMY_HORNET, 61,  8, 44.0f);
+            spawn_enemy(pool, ENEMY_HORNET, 15,  8, 42.0f);
+            spawn_enemy(pool, ENEMY_SCARAB, 21, 14, 22.0f);
+            spawn_enemy(pool, ENEMY_WASP,   27,  9, 40.0f);
+            spawn_enemy(pool, ENEMY_ALIEN,  33, 14, 32.0f);
+            spawn_enemy(pool, ENEMY_HORNET, 49,  6, 44.0f);
+            spawn_enemy(pool, ENEMY_SCARAB, 52,  8, 24.0f);
+            spawn_enemy(pool, ENEMY_ALIEN,  59, 14, 34.0f);
             break;
     }
 }
