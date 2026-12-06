@@ -491,3 +491,127 @@ int assets_measure_text(const Assets *a, const char *text, int font_size) {
     }
     return MeasureText(text, font_size);
 }
+
+/* Kenney Input Prompts Pixel 16x (544x384 -> 34 cols x 24 rows, 16x16 cells) */
+static int prompt_tile_index(PromptGlyph glyph, InputDeviceType dev, int *out_ps_shape) {
+    *out_ps_shape = 0;
+
+    if (dev == INPUT_DEVICE_KEYBOARD) {
+        switch (glyph) {
+            case PROMPT_MOVE:    return 166; /* Arrow key */
+            case PROMPT_JUMP:
+            case PROMPT_CONFIRM: return 155; /* Z */
+            case PROMPT_SHOOT:   return 156; /* X */
+            case PROMPT_DASH:    return 157; /* C */
+            case PROMPT_SPECIAL: return 158; /* V */
+            case PROMPT_PAUSE:
+            case PROMPT_CANCEL:
+            default:             return 17;  /* Esc */
+        }
+    }
+
+    if (dev == INPUT_DEVICE_GAMEPAD_PLAYSTATION) {
+        switch (glyph) {
+            case PROMPT_MOVE:    return 170; /* D-Pad */
+            case PROMPT_PAUSE:   return 617; /* Options/Menu */
+            case PROMPT_JUMP:
+            case PROMPT_CONFIRM: *out_ps_shape = 1; return 0; /* Cross */
+            case PROMPT_DASH:
+            case PROMPT_CANCEL:  *out_ps_shape = 2; return 0; /* Circle */
+            case PROMPT_SHOOT:   *out_ps_shape = 3; return 0; /* Square */
+            case PROMPT_SPECIAL:
+            default:             *out_ps_shape = 4; return 0; /* Triangle */
+        }
+    }
+
+    if (dev == INPUT_DEVICE_GAMEPAD_GENERIC) {
+        switch (glyph) {
+            case PROMPT_MOVE:    return 170;
+            case PROMPT_PAUSE:   return 617;
+            case PROMPT_JUMP:
+            case PROMPT_CONFIRM: return 0;
+            case PROMPT_DASH:
+            case PROMPT_CANCEL:  return 1;
+            case PROMPT_SHOOT:   return 2;
+            case PROMPT_SPECIAL:
+            default:             return 3;
+        }
+    }
+
+    /* Xbox Controller */
+    switch (glyph) {
+        case PROMPT_MOVE:    return 170; /* D-Pad */
+        case PROMPT_JUMP:
+        case PROMPT_CONFIRM: return 4;   /* A */
+        case PROMPT_DASH:
+        case PROMPT_CANCEL:  return 5;   /* B */
+        case PROMPT_SHOOT:   return 6;   /* X */
+        case PROMPT_SPECIAL: return 7;   /* Y */
+        case PROMPT_PAUSE:
+        default:             return 617; /* Menu / Start */
+    }
+}
+
+void assets_draw_prompt_glyph(const Assets *a, PromptGlyph glyph, InputDeviceType dev, int x, int y, int size) {
+    if (size < 8) size = 12;
+
+    int ps_shape = 0;
+    int idx = prompt_tile_index(glyph, dev, &ps_shape);
+
+    if (assets_has_texture(a, TEX_UI_PROMPTS)) {
+        Texture2D tex = assets_get_texture(a, TEX_UI_PROMPTS);
+        int cols = tex.width / 16;
+        if (cols < 1) cols = 34;
+        int col = idx % cols;
+        int row = idx / cols;
+        Rectangle src = { (float)(col * 16), (float)(row * 16), 16.0f, 16.0f };
+        Rectangle dst = { (float)x, (float)y, (float)size, (float)size };
+        Color tint = (ps_shape > 0) ? (Color){ 175, 188, 210, 255 } : WHITE;
+        DrawTexturePro(tex, src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, tint);
+    } else {
+        DrawRectangle(x, y, size, size, (Color){ 36, 52, 74, 255 });
+        DrawRectangleLines(x, y, size, size, SKYBLUE);
+    }
+
+    /* Composite crisp PlayStation face symbols onto the base button tile */
+    if (ps_shape > 0) {
+        int cx = x + size / 2;
+        int cy = y + size / 2;
+        int r = (size >= 12) ? 3 : 2;
+        if (ps_shape == 1) {
+            /* Cross */
+            Color c = (Color){ 88, 175, 255, 255 };
+            DrawLine(cx - r, cy - r, cx + r, cy + r, c);
+            DrawLine(cx - r, cy + r, cx + r, cy - r, c);
+        } else if (ps_shape == 2) {
+            /* Circle */
+            DrawCircleLines(cx, cy, (float)r, (Color){ 255, 102, 102, 255 });
+        } else if (ps_shape == 3) {
+            /* Square */
+            DrawRectangleLines(cx - r, cy - r, r * 2 + 1, r * 2 + 1, (Color){ 255, 130, 215, 255 });
+        } else if (ps_shape == 4) {
+            /* Triangle */
+            Color c = (Color){ 80, 245, 175, 255 };
+            DrawLine(cx, cy - r, cx - r, cy + r, c);
+            DrawLine(cx, cy - r, cx + r, cy + r, c);
+            DrawLine(cx - r, cy + r, cx + r, cy + r, c);
+        }
+    }
+}
+
+int assets_measure_prompt_item(const Assets *a, const char *label, int icon_size, int font_size) {
+    int tw = (label && *label) ? assets_measure_text(a, label, font_size) : 0;
+    return icon_size + (tw > 0 ? (3 + tw) : 0);
+}
+
+int assets_draw_prompt_item(const Assets *a, PromptGlyph glyph, InputDeviceType dev,
+                            const char *label, int x, int y, int icon_size, int font_size, Color text_col) {
+    assets_draw_prompt_glyph(a, glyph, dev, x, y, icon_size);
+    int w = icon_size;
+    if (label && *label) {
+        int ty = y + (icon_size - font_size) / 2 + 1;
+        assets_draw_text(a, label, x + icon_size + 3, ty, font_size, text_col);
+        w += 3 + assets_measure_text(a, label, font_size);
+    }
+    return w;
+}

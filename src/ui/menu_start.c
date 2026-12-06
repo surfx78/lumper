@@ -77,23 +77,7 @@ static void draw_cyber_backdrop(float t) {
     DrawLine(0, scan_y, LUMPER_VIRTUAL_WIDTH, scan_y, (Color){ 56, 189, 248, 70 });
 }
 
-static const char *prompt_confirm_text(InputDeviceType dev) {
-    switch (dev) {
-        case INPUT_DEVICE_GAMEPAD_XBOX:        return "[A] Select";
-        case INPUT_DEVICE_GAMEPAD_PLAYSTATION: return "[X] Select";
-        case INPUT_DEVICE_GAMEPAD_GENERIC:     return "[Btn1] Select";
-        default:                               return "[Enter/Z] Select";
-    }
-}
-
-static const char *prompt_cancel_text(InputDeviceType dev) {
-    switch (dev) {
-        case INPUT_DEVICE_GAMEPAD_XBOX:        return "[B] Back";
-        case INPUT_DEVICE_GAMEPAD_PLAYSTATION: return "[O] Back";
-        case INPUT_DEVICE_GAMEPAD_GENERIC:     return "[Btn2] Back";
-        default:                               return "[Esc/X] Back";
-    }
-}
+/* Prompt glyph footers rendered directly via assets_draw_prompt_item() */
 
 void menu_start_init(StartMenuState *menu) {
     memset(menu, 0, sizeof(*menu));
@@ -182,10 +166,10 @@ void menu_start_render(const GameState *gs, const InputState *in) {
     DrawRectangle(0, LUMPER_VIRTUAL_HEIGHT - 24, LUMPER_VIRTUAL_WIDTH, 24, (Color){ 8, 12, 22, 235 });
     DrawLine(0, LUMPER_VIRTUAL_HEIGHT - 24, LUMPER_VIRTUAL_WIDTH, LUMPER_VIRTUAL_HEIGHT - 24, (Color){ 48, 86, 128, 255 });
 
-    char footer_left[96];
-    snprintf(footer_left, sizeof(footer_left), "D-Pad/Arrows: Move   %s",
-             prompt_confirm_text(in->active_device));
-    assets_draw_text(gs->assets, footer_left, 8, LUMPER_VIRTUAL_HEIGHT - 16, 9, LIGHTGRAY);
+    int fx = 10;
+    int fy = LUMPER_VIRTUAL_HEIGHT - 19;
+    fx += assets_draw_prompt_item(gs->assets, PROMPT_MOVE,    in->active_device, "Move",   fx, fy, 14, 9, LIGHTGRAY) + 12;
+    assets_draw_prompt_item(gs->assets, PROMPT_CONFIRM, in->active_device, "Select", fx, fy, 14, 9, LIGHTGRAY);
 
     char footer_right[96];
     snprintf(footer_right, sizeof(footer_right), "%s | v%s",
@@ -581,9 +565,9 @@ void lobby_render(const GameState *gs, const InputState *in) {
     DrawRectangle(0, LUMPER_VIRTUAL_HEIGHT - 24, LUMPER_VIRTUAL_WIDTH, 24, (Color){ 8, 12, 22, 235 });
     DrawLine(0, LUMPER_VIRTUAL_HEIGHT - 24, LUMPER_VIRTUAL_WIDTH, LUMPER_VIRTUAL_HEIGHT - 24, (Color){ 48, 86, 128, 255 });
 
-    char footer[128];
-    snprintf(footer, sizeof(footer), "%s   %s   L/R: Change Value",
-             prompt_confirm_text(in->active_device),
-             prompt_cancel_text(in->active_device));
-    assets_draw_text(gs->assets, footer, 8, LUMPER_VIRTUAL_HEIGHT - 16, 9, LIGHTGRAY);
+    int fx = 10;
+    int fy = LUMPER_VIRTUAL_HEIGHT - 19;
+    fx += assets_draw_prompt_item(gs->assets, PROMPT_CONFIRM, in->active_device, "Select", fx, fy, 14, 9, LIGHTGRAY) + 12;
+    fx += assets_draw_prompt_item(gs->assets, PROMPT_CANCEL,  in->active_device, "Back",   fx, fy, 14, 9, LIGHTGRAY) + 12;
+    assets_draw_prompt_item(gs->assets, PROMPT_MOVE, in->active_device, "Change Value", fx, fy, 14, 9, LIGHTGRAY);
 }

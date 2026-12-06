@@ -1,4 +1,4 @@
-﻿cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.20)
 project(lumper VERSION 0.1.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 99)
@@ -94,6 +94,10 @@ if(MSVC)
 else()
     target_compile_options(lumper PRIVATE -Wall -Wextra -Wpedantic)
 endif()
+
+target_compile_definitions(lumper PRIVATE
+    $<$<CONFIG:Debug>:LUMPER_DEV_KEYS>
+)
 
 add_custom_command(TARGET lumper POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory

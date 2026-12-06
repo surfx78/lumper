@@ -1,4 +1,4 @@
-﻿#ifndef LUMPER_INPUT_H
+#ifndef LUMPER_INPUT_H
 #define LUMPER_INPUT_H
 
 #include <stdbool.h>
@@ -47,11 +47,14 @@ typedef struct InputState {
     bool lt_calibrated;
     bool rt_calibrated;
 
-    /* Active controller tracking */
+    /* Active controller tracking & hot-plug resilience */
     int gamepad_id;
     bool gamepad_connected;
     char gamepad_name[128];
     InputDeviceType active_device;
+
+    float device_notice_timer;
+    char device_notice_text[64];
 } InputState;
 
 void input_init(InputState *in);

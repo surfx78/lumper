@@ -571,6 +571,7 @@ static void update_playing(GameState *gs, const InputState *in, Renderer *render
     bool accept_p1 = (!gs->pause_menu_open && !gs->players[0].dead);
     int active_players = online ? 2 : 1;
 
+#ifdef LUMPER_DEV_KEYS
     if (accept_p1 && IsKeyPressed(KEY_F7) && gs->level.boss_door_x > 0 && !gs->level.boss_door_locked) {
         gs->players[0].body.x = (float)((gs->level.boss_door_x - 2) * LUMPER_TILE_SIZE);
         gs->players[0].body.y = 13.0f * (float)LUMPER_TILE_SIZE;
@@ -592,6 +593,7 @@ static void update_playing(GameState *gs, const InputState *in, Renderer *render
             player_kill(&gs->players[0], &gs->projectiles, gs->audio, renderer, in);
         }
     }
+#endif
 
     player_update(&gs->players[0], in, &gs->level, &gs->projectiles, gs->audio, renderer, accept_p1, dt);
 
@@ -667,8 +669,11 @@ static void update_playing(GameState *gs, const InputState *in, Renderer *render
     update_camera(gs, dt);
 
     bool goal_reached = (!gs->players[0].dead && gs->players[0].reached_goal) ||
-                        (online && !gs->players[1].dead && gs->players[1].reached_goal) ||
-                        (accept_p1 && IsKeyPressed(KEY_F5));
+                        (online && !gs->players[1].dead && gs->players[1].reached_goal)
+#ifdef LUMPER_DEV_KEYS
+                        || (accept_p1 && IsKeyPressed(KEY_F5))
+#endif
+                        ;
 
     if (goal_reached) {
         if (gs->session_mode == SESSION_ONLINE_HOST) {

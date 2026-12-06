@@ -161,9 +161,11 @@ void menu_pause_render(const GameState *gs, const InputState *in, const Renderer
         assets_draw_text(gs->assets, items[i], px + 28, iy + 1, 9, col);
     }
 
-    const char *hint = (in->active_device == INPUT_DEVICE_KEYBOARD)
-                           ? "[Esc] Resume   [Enter/Z] Confirm"
-                           : "[Start/B] Resume   [A] Confirm";
-    int hw = assets_measure_text(gs->assets, hint, 9);
-    assets_draw_text(gs->assets, hint, (LUMPER_VIRTUAL_WIDTH - hw) / 2, py + ph - 14, 9, (Color){ 135, 160, 190, 255 });
+    Color hcol = (Color){ 155, 180, 210, 255 };
+    int w1 = assets_measure_prompt_item(gs->assets, "Resume",  12, 8);
+    int w2 = assets_measure_prompt_item(gs->assets, "Confirm", 12, 8);
+    int hx = (LUMPER_VIRTUAL_WIDTH - (w1 + 14 + w2)) / 2;
+    int hy = py + ph - 15;
+    hx += assets_draw_prompt_item(gs->assets, PROMPT_PAUSE,   in->active_device, "Resume",  hx, hy, 12, 8, hcol) + 14;
+    assets_draw_prompt_item(gs->assets, PROMPT_CONFIRM, in->active_device, "Confirm", hx, hy, 12, 8, hcol);
 }

@@ -1,8 +1,21 @@
 #ifndef LUMPER_ASSETS_H
 #define LUMPER_ASSETS_H
 
+#include "input/input.h"
+
 #include <raylib.h>
 #include <stdbool.h>
+
+typedef enum PromptGlyph {
+    PROMPT_MOVE = 0,
+    PROMPT_JUMP,
+    PROMPT_SHOOT,
+    PROMPT_DASH,
+    PROMPT_SPECIAL,
+    PROMPT_PAUSE,
+    PROMPT_CONFIRM,
+    PROMPT_CANCEL
+} PromptGlyph;
 
 #define ASSETS_MAX_ANIM_FRAMES 12
 
@@ -89,5 +102,11 @@ const TileAtlasMeta *assets_get_tile_atlas(const Assets *a, TextureAssetId id);
 
 void assets_draw_text(const Assets *a, const char *text, int x, int y, int font_size, Color color);
 int assets_measure_text(const Assets *a, const char *text, int font_size);
+
+/* Crisp 16x16 input prompt icons synced dynamically to active device */
+void assets_draw_prompt_glyph(const Assets *a, PromptGlyph glyph, InputDeviceType dev, int x, int y, int size);
+int assets_draw_prompt_item(const Assets *a, PromptGlyph glyph, InputDeviceType dev,
+                            const char *label, int x, int y, int icon_size, int font_size, Color text_col);
+int assets_measure_prompt_item(const Assets *a, const char *label, int icon_size, int font_size);
 
 #endif /* LUMPER_ASSETS_H */

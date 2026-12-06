@@ -130,10 +130,12 @@ void scene_credits_render(const GameState *gs, const InputState *in) {
     DrawRectangle(0, LUMPER_VIRTUAL_HEIGHT - 22, LUMPER_VIRTUAL_WIDTH, 22, (Color){ 6, 10, 18, 220 });
     DrawLine(0, LUMPER_VIRTUAL_HEIGHT - 22, LUMPER_VIRTUAL_WIDTH, LUMPER_VIRTUAL_HEIGHT - 22, (Color){ 42, 74, 112, 255 });
 
-    const char *hint = (in->active_device == INPUT_DEVICE_KEYBOARD)
-                           ? "Hold [Space/Down] Fast-Forward   [Esc] Return to Title"
-                           : "Hold [A/Down] Fast-Forward   [B/Start] Return to Title";
-    assets_draw_text(gs->assets, hint, 10, LUMPER_VIRTUAL_HEIGHT - 15, 9, LIGHTGRAY);
+    int fx = 10;
+    int fy = LUMPER_VIRTUAL_HEIGHT - 17;
+    assets_draw_text(gs->assets, "Hold", fx, fy + 2, 9, LIGHTGRAY);
+    fx += assets_measure_text(gs->assets, "Hold", 9) + 4;
+    fx += assets_draw_prompt_item(gs->assets, PROMPT_CONFIRM, in->active_device, "Fast-Forward",    fx, fy, 12, 9, LIGHTGRAY) + 14;
+    assets_draw_prompt_item(gs->assets, PROMPT_CANCEL,  in->active_device, "Return to Title", fx, fy, 12, 9, LIGHTGRAY);
 
     if (c->fast_forward) {
         assets_draw_text(gs->assets, "3.5x >>", LUMPER_VIRTUAL_WIDTH - 52, LUMPER_VIRTUAL_HEIGHT - 15, 9, GOLD);

@@ -86,6 +86,7 @@ void app_run(App *app) {
 }
 
 void app_shutdown(App *app) {
+    input_trigger_rumble(&app->input, 0.0f, 0.0f, 0.0f);
     net_session_disconnect(&app->net);
     net_session_global_shutdown();
     shaders_shutdown(&app->shaders);

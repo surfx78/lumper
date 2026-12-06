@@ -88,7 +88,7 @@ void hud_render(const GameState *gs, const InputState *in) {
                              p2->hp, p2->max_hp, (Color){ 255, 92, 110, 255 }, "P2");
     }
 
-    /* Local player's Buster Charge Gauge & Air-Dash Pip (left for Host/Solo, right for Client) */
+    /* Local player's Buster Charge Gauge & Air-Dash Pip */
     float charge_pct = local_p->charge_time / PLAYER_CHARGE_T2_SEC;
     if (charge_pct > 1.0f) charge_pct = 1.0f;
     int cx = (local_slot == 0) ? 24 : (LUMPER_VIRTUAL_WIDTH - 30);
@@ -133,18 +133,31 @@ void hud_render(const GameState *gs, const InputState *in) {
         assets_draw_text(gs->assets, boss->name, nx, 27, 9, WHITE);
     }
 
-    /* Phase 6C-2: Host Solo-Continuation Banner after P2 Disconnect */
+    int top_banner_y = boss_banner_visible ? 42 : 26;
+
+    /* Host Solo-Continuation Banner after P2 Disconnect */
     if (gs->net_banner_timer > 0.0f && gs->net_banner_text[0] != '\0') {
         float alpha = (gs->net_banner_timer < 0.8f) ? (gs->net_banner_timer / 0.8f) : 1.0f;
         int tw = assets_measure_text(gs->assets, gs->net_banner_text, 9);
         int bx = (LUMPER_VIRTUAL_WIDTH - tw - 18) / 2;
-        int by = boss_banner_visible ? 42 : 26;
-        DrawRectangle(bx, by, tw + 18, 16, Fade((Color){ 36, 22, 8, 235 }, alpha));
-        DrawRectangleLines(bx, by, tw + 18, 16, Fade(GOLD, alpha));
-        assets_draw_text(gs->assets, gs->net_banner_text, bx + 9, by + 4, 9, Fade(GOLD, alpha));
+        DrawRectangle(bx, top_banner_y, tw + 18, 16, Fade((Color){ 36, 22, 8, 235 }, alpha));
+        DrawRectangleLines(bx, top_banner_y, tw + 18, 16, Fade(GOLD, alpha));
+        assets_draw_text(gs->assets, gs->net_banner_text, bx + 9, top_banner_y + 4, 9, Fade(GOLD, alpha));
+        top_banner_y += 20;
     }
 
-    /* Phase 6C-2: Co-op Auto-Revive HUD (Fallen Banner + Survivor Pill) */
+    /* Phase 8A: Controller Hot-Plug Connect / Disconnect Toast */
+    if (in->device_notice_timer > 0.0f && in->device_notice_text[0] != '\0') {
+        float alpha = (in->device_notice_timer < 0.6f) ? (in->device_notice_timer / 0.6f) : 1.0f;
+        Color col = in->gamepad_connected ? (Color){ 80, 255, 180, 255 } : (Color){ 255, 170, 72, 255 };
+        int tw = assets_measure_text(gs->assets, in->device_notice_text, 8);
+        int bx = (LUMPER_VIRTUAL_WIDTH - tw - 16) / 2;
+        DrawRectangle(bx, top_banner_y, tw + 16, 15, Fade((Color){ 10, 16, 28, 235 }, alpha));
+        DrawRectangleLines(bx, top_banner_y, tw + 16, 15, Fade(col, alpha));
+        assets_draw_text(gs->assets, in->device_notice_text, bx + 8, top_banner_y + 4, 8, Fade(col, alpha));
+    }
+
+    /* Co-op Auto-Revive HUD */
     if (online && !gs->client_disconnected) {
         if (player_death_anim_done(local_p) && !mate_p->dead) {
             float rem = player_revive_remaining(local_p);
@@ -154,7 +167,7 @@ void hud_render(const GameState *gs, const InputState *in) {
 
             int bw = 248, bh = 36;
             int bx = (LUMPER_VIRTUAL_WIDTH - bw) / 2;
-            int by = LUMPER_VIRTUAL_HEIGHT - 56;
+            int by = LUMPER_VIRTUAL_HEIGHT - 58;
             DrawRectangle(bx, by, bw, bh, (Color){ 10, 16, 28, 232 });
             DrawRectangleLines(bx, by, bw, bh, local_p->tint);
 
@@ -211,9 +224,16 @@ void hud_render(const GameState *gs, const InputState *in) {
         assets_draw_text(gs->assets, boss->name, (LUMPER_VIRTUAL_WIDTH - nw) / 2, by + 30, 10, GOLD);
     }
 
-    DrawRectangle(0, LUMPER_VIRTUAL_HEIGHT - 16, LUMPER_VIRTUAL_WIDTH, 16, (Color){ 8, 12, 22, 195 });
-    const char *controls = (in->active_device == INPUT_DEVICE_KEYBOARD)
-                               ? "WASD/Arrows:Move  Z/Space:Jump  X/J:Shoot/Charge  C/Shift:Dash  Esc:Pause"
-                               : "Stick/DPad:Move  A:Jump  X/RT:Shoot/Charge  B/RB/LT:Dash  Start:Pause";
-    assets_draw_text(gs->assets, controls, 6, LUMPER_VIRTUAL_HEIGHT - 13, 8, (Color){ 165, 190, 220, 255 });
+    /* Phase 8A: Crisp 16x16 Controller/Keyboard Glyph Footer */
+    DrawRectangle(0, LUMPER_VIRTUAL_HEIGHT - 18, LUMPER_VIRTUAL_WIDTH, 18, (Color){ 8, 12, 22, 210 });
+    DrawLine(0, LUMPER_VIRTUAL_HEIGHT - 18, LUMPER_VIRTUAL_WIDTH, LUMPER_VIRTUAL_HEIGHT - 18, (Color){ 36, 68, 102, 255 });
+
+    Color lbl_col = (Color){ 185, 208, 232, 255 };
+    int gx = 10;
+    int gy = LUMPER_VIRTUAL_HEIGHT - 15;
+    gx += assets_draw_prompt_item(gs->assets, PROMPT_MOVE,  in->active_device, "Move",         gx, gy, 12, 8, lbl_col) + 12;
+    gx += assets_draw_prompt_item(gs->assets, PROMPT_JUMP,  in->active_device, "Jump",         gx, gy, 12, 8, lbl_col) + 12;
+    gx += assets_draw_prompt_item(gs->assets, PROMPT_SHOOT, in->active_device, "Shoot/Charge", gx, gy, 12, 8, lbl_col) + 12;
+    gx += assets_draw_prompt_item(gs->assets, PROMPT_DASH,  in->active_device, "Dash",         gx, gy, 12, 8, lbl_col) + 12;
+    assets_draw_prompt_item(gs->assets, PROMPT_PAUSE, in->active_device, "Pause", gx, gy, 12, 8, lbl_col);
 }
