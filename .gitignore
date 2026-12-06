@@ -5,3 +5,5 @@ _asset_staging/
 cmake-build-*/
 dist/
 *.bak
+.tools/
+build-release/
